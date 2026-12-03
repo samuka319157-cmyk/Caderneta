@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-10-29 07:56">
+<meta name="app-versao" content="2026-12-03 08:21">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -280,6 +280,19 @@ tr:hover .nota-bt.vazia,.nota-bt.vazia:focus-visible,.ledger-head .nota-bt.vazia
   background:var(--ink);color:var(--paper);padding:10px 12px 10px 16px;border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.25);font-weight:600;font-size:14px;max-width:calc(100vw - 32px)}
 .aviso-versao .btn.primary{background:var(--paper);color:var(--ink);border-color:var(--paper)}
 @media (min-width:901px){.aviso-versao{bottom:24px}}
+/* botão "já saiu" compacto no celular */
+@media (max-width:900px){[data-act="conta-saiu"]{padding:6px 9px}}
+[data-act="conta-saiu"] svg{width:16px;height:16px}
+@media (max-width:600px){
+  .contas-hoje td{padding:8px 6px}
+  .contas-hoje td.wrap{white-space:normal}
+  .contas-hoje td:first-child{padding-left:0}
+}
+@media (max-width:600px){
+  .contas-hoje .so-largo{display:none}
+  .contas-hoje tfoot td{white-space:normal}
+  .contas-hoje td.n{padding-right:4px}
+}
 
 </style>
 </head>
@@ -483,19 +496,24 @@ const Core = (() => {
     const saldoCx = saldoItens.reduce((s, i) => s + i.mensal, 0) + apHoje.e + apHoje.s;
     const totalCxHoje = totalCx - apSel.total + apHoje.total;
     const aGuardar = totalCxHoje - saldoCx;
-    const pagos = saldoItens.filter(i => i.dia && i.dia <= diaHoje);
+    // marcadas à mão como "já saiu" neste mês (ex.: dízimo enviado antes do dia)
+    const saiu = (P.saiu && P.saiu[mesHoje]) || {};
+    const pagos = saldoItens.filter(i => saiu[i.id] || (i.dia && i.dia <= diaHoje));
     const jaPagos = pagos.reduce((s, i) => s + i.mensal, 0);
-    const apPago = diaHoje >= P.ap.dia;
+    const apPago = !!saiu.ap || diaHoje >= P.ap.dia;
     const saldoMin = saldoCx - jaPagos - (apPago ? apHoje.e + apHoje.s : 0);
-    const contasPend = saldoItens.filter(i => !pagos.includes(i)).map(i => ({ n: i.n, dia: i.dia, v: i.mensal }));
-    if (!apPago && apHoje.e + apHoje.s > 0) contasPend.push({ n: 'Entrada do AP + seguro obra', dia: P.ap.dia, v: apHoje.e + apHoje.s });
+    const contasPend = saldoItens.filter(i => !pagos.includes(i)).map(i => ({ k: i.id, n: i.n, dia: i.dia, v: i.mensal }));
+    if (!apPago && apHoje.e + apHoje.s > 0) contasPend.push({ k: 'ap', n: 'Entrada do AP + seguro obra', dia: P.ap.dia, v: apHoje.e + apHoje.s });
+    // as que saíram antes do dia, marcadas à mão: aparecem à parte, com opção de desfazer
+    const saiuAntes = saldoItens.filter(i => saiu[i.id] && !(i.dia && i.dia <= diaHoje)).map(i => ({ k: i.id, n: i.n, dia: i.dia, v: i.mensal }));
+    if (saiu.ap && diaHoje < P.ap.dia && apHoje.e + apHoje.s > 0) saiuAntes.push({ k: 'ap', n: 'Entrada do AP + seguro obra', dia: P.ap.dia, v: apHoje.e + apHoje.s });
     contasPend.sort((a, b) => (a.dia || 99) - (b.dia || 99));
     const necessario = aGuardar + saldoMin;
 
     return { itens, pessoais, empresa, custoVida, ajuda, salario, receita, gastos, sobra: receita - gastos,
       invest, outros, apSel, ap, caixinhas, totalCx,
       reserva: { alvo, acumulado, falta, mesesFaltam },
-      saldoMin, saldoCx, aGuardar, totalCxHoje, jaSaiu: totalCxHoje - necessario, contasPend, mesHoje,
+      saldoMin, saldoCx, aGuardar, totalCxHoje, jaSaiu: totalCxHoje - necessario, contasPend, saiuAntes, mesHoje,
       necessario, difSaldo: (P.saldoInf || 0) - necessario };
   }
 
@@ -621,7 +639,7 @@ const ICON = {
   pagamentos: '<path d="M12 3v18M17 7.5c0-1.9-2.2-3-5-3s-5 1.1-5 3 2 2.7 5 3.5 5 1.6 5 3.5-2.2 3-5 3-5-1.1-5-3"/>',
   planejamento: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2.5v3M16 2.5v3M7 13h4M7 17h7"/>',
   ajustes: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
-  left: '<path d="M15 18l-6-6 6-6"/>', right: '<path d="M9 18l6-6-6-6"/>', plus: '<path d="M12 5v14M5 12h14"/>',
+  left: '<path d="M15 18l-6-6 6-6"/>', right: '<path d="M9 18l6-6-6-6"/>', plus: '<path d="M12 5v14M5 12h14"/>', check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',
   cal: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18"/>',
   alerta: '<path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
@@ -1011,6 +1029,16 @@ function migrarPrime() {
   return true;
 }
 
+/* Amazon Prime: por enquanto é pago pela caixinha de compras de uma parcela,
+   não sai do saldo em conta (uma vez só) */
+function migrarPrimeParcela() {
+  const P = S.cfg.plan; if (!P || P.migPrime2) return false;
+  P.migPrime2 = 1;
+  const it = P.itens.find(i => /amazon|prime/i.test(i.n) && !i.emp);
+  if (it) { it.cx = P.ap.cxD; it.dia = null; }
+  return true;
+}
+
 /* dízimo: enviado todo dia 28 (uma vez só) */
 function migrarDizimo() {
   const P = S.cfg.plan; if (!P || P.migDizimo) return false;
@@ -1214,9 +1242,12 @@ function vPlanejamento() {
 
   <section class="sec"><div class="sec-head"><h2>Saldo necessário na conta hoje</h2><p>${dataBR(Core.todayISO())} · contas de ${mesNome(R.mesHoje)} que ainda vão sair da conta</p></div>
     <div class="card" style="max-width:560px">
-      ${R.contasPend.length ? `<table><tbody>${R.contasPend.map(c => `<tr><td>${esc(c.n)}</td><td class="muted small">${c.dia ? `dia ${c.dia}` : 'sem dia'}</td><td class="n">${brl(c.v)}</td></tr>`).join('')}</tbody>
-      <tfoot><tr><td colspan="2">Necessário na conta hoje</td><td class="n">${brl(R.saldoMin)}</td></tr></tfoot></table>`
+      ${R.contasPend.length ? `<table class="contas-hoje"><tbody>${R.contasPend.map(c => `<tr><td class="wrap">${esc(c.n)}<div class="small muted">${c.dia ? `dia ${c.dia}` : 'sem dia'}</div></td><td class="n">${brl(c.v)}</td>
+        <td class="n" style="width:1%"><button class="btn small" data-act="conta-saiu" data-k="${esc(c.k)}" title="Já saiu da conta este mês" aria-label="${esc(c.n)}: já saiu">${ico('check')}<span class="so-largo">Já saiu</span></button></td></tr>`).join('')}</tbody>
+      <tfoot><tr><td>Necessário na conta hoje</td><td class="n">${brl(R.saldoMin)}</td><td></td></tr></tfoot></table>`
       : `<p style="margin:0">Todas as contas de ${mesNome(R.mesHoje)} já saíram. <b>Necessário hoje: ${brl(0)}</b></p>`}
+      ${R.saiuAntes.length ? `<p class="small muted" style="margin:12px 0 0">Já saíram antes do dia em ${mesNome(R.mesHoje)}: ${R.saiuAntes.map(c => `${esc(c.n)} (${brl(c.v)}) <button class="btn link small" data-act="conta-volta" data-k="${esc(c.k)}">desfazer</button>`).join(' · ')}</p>` : ''}
+      <p class="small muted" style="margin:10px 0 0">Toque em <b>✓ Já saiu</b> quando pagar uma conta antes do dia. A marcação vale só para este mês.</p>
     </div></section>
 
   ${vCaixinhasGasto()}`;
@@ -1859,6 +1890,15 @@ document.addEventListener('click', async e => {
     case 'obs': dlgObs(t.dataset.n || S.devSel, t.dataset.m || S.mes); break;
     case 'lf-st': S.lf.st = t.dataset.v; S.lf.lim = 80; render(); break;
     case 'lf-parc': S.lf.parc = t.checked; S.lf.lim = 80; render(); break;
+    case 'conta-saiu': case 'conta-volta': {
+      const P = S.cfg.plan, mes = Core.todayISO().slice(0, 7);
+      P.saiu ??= {};
+      // guarda só o mês atual e o anterior
+      for (const m of Object.keys(P.saiu)) if (m < Core.addMonths(mes, -1)) delete P.saiu[m];
+      const M = P.saiu[mes] ??= {};
+      if (a === 'conta-saiu') M[t.dataset.k] = Core.todayISO(); else delete M[t.dataset.k];
+      Store.mark('cfg'); render(); break;
+    }
     case 'ajuda-usar': {
       const A = S.cfg.plan.ajuda; A.tDias = +t.dataset.t; A.aDias = +t.dataset.a;
       Store.mark('cfg'); render(); toast(`Ajuda de custo: ${A.tDias} dias de transporte e ${A.aDias} de alimentação`); break;
@@ -3425,7 +3465,7 @@ function avisoDuplicados(fora) {
 
 async function posCarga() {
   if (!S.ready) return;
-  if (migrarPrime() | migrarChef() | migrarDizimo()) { Store.mark('cfg'); render(); }
+  if (migrarPrime() | migrarChef() | migrarDizimo() | migrarPrimeParcela()) { Store.mark('cfg'); render(); }
   const sem = Recorr.semear();
   const r = Recorr.sincronizar();
   if (sem + r.mudou) { reindex(); render(); Store.mark(); }
@@ -4075,6 +4115,7 @@ function iniciar() {
   if (migrarPrime()) Store.dirty.add('tudo');
   if (migrarChef()) Store.dirty.add('tudo');
   if (migrarDizimo()) Store.dirty.add('tudo');
+  if (migrarPrimeParcela()) Store.dirty.add('tudo');
   const vistos = new Set();
   for (const it of S.cfg.plan.itens) { if (!it.id || vistos.has(it.id)) { it.id = uid('i'); Store.dirty.add('tudo'); } vistos.add(it.id); }
   shell(); render();
