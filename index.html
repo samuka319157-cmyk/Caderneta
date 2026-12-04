@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-04 12:31">
+<meta name="app-versao" content="2026-12-04 12:51">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -333,6 +333,15 @@ tr:hover .nota-bt.vazia,.nota-bt.vazia:focus-visible,.ledger-head .nota-bt.vazia
 .trava-teclado button:active{background:var(--sheet-2)}
 .trava-teclado .trava-bio{font-size:12.5px;font-weight:700;padding:0 4px}
 .trava-esqueci{margin-top:6px;border:0;background:0;color:var(--ink-3);font:inherit;font-size:13px;text-decoration:underline;cursor:pointer}
+/* mover: total por origem e por destino */
+.mover-blocos{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media (max-width:600px){.mover-blocos{grid-template-columns:1fr}}
+.mover-bloco{background:var(--sheet-2);border:1px solid var(--rule);border-radius:10px;padding:10px 12px;min-width:0}
+.mover-bloco.entra{border-color:var(--credit)}
+.mover-tit{font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--ink-3);font-weight:700;margin-bottom:4px}
+.mover-item{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:6px 0;border-top:1px solid var(--rule-2)}
+.mover-tit + .mover-item{border-top:0}
+.mover-item b{overflow-wrap:anywhere}
 
 </style>
 </head>
@@ -632,7 +641,16 @@ const Core = (() => {
       const g = grupos.get(k) || { de: t.de, para: t.para, v: 0, qtd: 0 };
       g.v = r2(g.v + t.v); g.qtd++; grupos.set(k, g);
     }
-    return { itens, grupos: [...grupos.values()].sort((a, b) => b.v - a.v), semCaixinha: itens.filter(t => !t.de), desde };
+    // quanto sai de cada caixinha (com a divisão por destino) e quanto entra em cada destino
+    const saidas = new Map(), entradas = new Map();
+    for (const g of grupos.values()) {
+      const s = saidas.get(g.de) || { n: g.de, v: 0, para: [] };
+      s.v = r2(s.v + g.v); s.para.push({ n: g.para, v: g.v }); saidas.set(g.de, s);
+      entradas.set(g.para, r2((entradas.get(g.para) || 0) + g.v));
+    }
+    return { itens, grupos: [...grupos.values()].sort((a, b) => b.v - a.v), semCaixinha: itens.filter(t => !t.de), desde,
+      saidas: [...saidas.values()].sort((a, b) => b.v - a.v),
+      entradas: [...entradas.entries()].map(([n, v]) => ({ n, v })).sort((a, b) => (a.n === umaParcela ? -1 : 1) - (b.n === umaParcela ? -1 : 1)) };
   }
 
   /* caixinhas cujo saldo já foi consumido além do ponto de alerta (padrão 85%) */
@@ -894,8 +912,10 @@ function pintarMover() {
 }
 function vMoverLista(T, noDialogo) {
   if (!T.itens.length) return `<p class="muted" style="margin:0">Nada para mover. Toda compra de ${esc(S.cfg.eu)} desde ${dataBR(T.desde)} já foi resolvida.</p>`;
-  const resumo = T.grupos.map(g => `<div class="mover-linha"><div><span class="small muted">Tirar de</span><b>${esc(g.de)}</b></div>
-      <div class="mover-seta">→</div><div><span class="small muted">Colocar em</span><b>${esc(g.para)}</b></div><div class="mover-v">${brl(g.v)}</div></div>`).join('');
+  const resumo = T.saidas.length ? `<div class="mover-blocos">
+      <div class="mover-bloco"><div class="mover-tit">Tirar de</div>${T.saidas.map(s => `<div class="mover-item"><div><b>${esc(s.n)}</b>${s.para.length > 1 ? `<div class="small muted">${s.para.map(p => `${brl(p.v)} → ${esc(p.n)}`).join(' · ')}</div>` : `<div class="small muted">→ ${esc(s.para[0].n)}</div>`}</div><div class="mover-v">${brl(s.v)}</div></div>`).join('')}</div>
+      <div class="mover-bloco entra"><div class="mover-tit">Colocar em</div>${T.entradas.map(e => `<div class="mover-item"><b>${esc(e.n)}</b><div class="mover-v">${brl(e.v)}</div></div>`).join('')}</div>
+    </div>` : '';
   const detalhe = T.itens.map(t => `<tr${t.de ? '' : ' class="dim"'}>
       <td class="wrap"><b style="color:var(--ink)">${esc(t.c)}</b><div class="small muted">${dataBR(t.dt)} · ${esc(t.m)}${t.n > 1 ? ` · ${t.n}x` : ''}</div>
         <div class="small">${t.de ? `${esc(t.de)} → ${esc(t.para)}` : '<span class="owed">sem caixinha</span>'}</div>
