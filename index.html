@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-03 08:21">
+<meta name="app-versao" content="2026-12-04 08:00">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -293,6 +293,31 @@ tr:hover .nota-bt.vazia,.nota-bt.vazia:focus-visible,.ledger-head .nota-bt.vazia
   .contas-hoje tfoot td{white-space:normal}
   .contas-hoje td.n{padding-right:4px}
 }
+/* mover entre caixinhas */
+.mover-btn{background:var(--credit);color:#fff;border-color:var(--credit);font-weight:700}
+.mover-btn svg{width:17px;height:17px}
+@media (max-width:900px){.mover-btn{order:9;width:100%;justify-content:center}}
+.mover-resumo{display:grid;gap:8px}
+.mover-linha{display:grid;grid-template-columns:1fr auto 1fr auto;gap:10px;align-items:center;background:var(--sheet-2);border:1px solid var(--rule);border-radius:10px;padding:10px 12px}
+.mover-linha span{display:block;font-size:11px;letter-spacing:.04em;text-transform:uppercase}
+.mover-linha b{font-weight:700}
+.mover-seta{color:var(--ink-3);font-size:18px}
+.mover-v{font-weight:800;font-size:17px;white-space:nowrap}
+@media (max-width:600px){.mover-linha{grid-template-columns:1fr auto 1fr;}.mover-v{grid-column:1/-1;text-align:right}}
+.mover-det summary{cursor:pointer;color:var(--ink-2);font-weight:600;margin-top:10px}
+#mover-corpo,.dlg-body > .full{min-width:0}
+.mover-linha{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto}
+.mover-linha b{overflow-wrap:anywhere}
+@media (max-width:600px){
+  .mover-linha{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}
+  #mover-corpo .contas-hoje td:nth-child(2){font-size:12.5px}
+}
+#mover-corpo .contas-hoje td{padding:9px 4px}
+#mover-corpo .contas-hoje td:first-child{padding-left:8px}
+#mover-corpo [data-act="mover-feito"].btn.small:not(.link){padding:5px 8px}
+#mover-corpo .tbl-wrap{overflow-x:hidden}
+#mover-corpo .row-actions{flex-wrap:wrap;gap:4px 10px}
+#mover-corpo .contas-hoje td.wrap{white-space:normal;width:100%}
 
 </style>
 </head>
@@ -569,6 +594,32 @@ const Core = (() => {
     const semCat = compras.filter(c => c.d === cfg.eu && !c.cat && !c.rec && c.dt > desde);
     return { linhas, semCat, desde: datas.length ? desde : null };
   }
+  /* ===== Mover entre caixinhas =====
+     Cada compra do dono no cartão sai da caixinha da categoria e vai para a caixinha
+     que paga a fatura: "Compra 1 parcela" (à vista) ou a de compras parceladas (valor total). */
+  function caixinhaParceladas(cfg) {
+    const P = cfg.plan || {};
+    const nomes = [...new Set((P.itens || []).map(i => i.cx).concat(P.outros || [], P.invest || []).map(x => typeof x === 'string' ? x : x && (x.cx || x.n)).filter(Boolean))];
+    return nomes.find(n => /parcelad/i.test(n)) || 'Compras parceladas';
+  }
+  function transferencias(cfg, compras) {
+    const P = cfg.plan || {};
+    const desde = P.movDesde || '2026-12-01';
+    const feito = P.movFeito || {};
+    const umaParcela = (P.ap && P.ap.cxD) || 'Compra 1 parcela';
+    const parceladas = caixinhaParceladas(cfg);
+    const itens = compras.filter(c => c.d === cfg.eu && !c.rec && c.dt >= desde && !feito[c.i])
+      .map(c => ({ i: c.i, c: c.c, dt: c.dt, v: c.v, n: c.n, m: c.m, de: c.cat || null, para: c.n > 1 ? parceladas : umaParcela }))
+      .sort((a, b) => a.dt.localeCompare(b.dt) || a.c.localeCompare(b.c, 'pt-BR'));
+    const grupos = new Map();
+    for (const t of itens) if (t.de) {
+      const k = t.de + '→' + t.para;
+      const g = grupos.get(k) || { de: t.de, para: t.para, v: 0, qtd: 0 };
+      g.v = r2(g.v + t.v); g.qtd++; grupos.set(k, g);
+    }
+    return { itens, grupos: [...grupos.values()].sort((a, b) => b.v - a.v), semCaixinha: itens.filter(t => !t.de), desde };
+  }
+
   /* caixinhas cujo saldo já foi consumido além do ponto de alerta (padrão 85%) */
   function alertasCaixinha(cfg, compras) {
     const lim = ((cfg.plan && cfg.plan.alertaPct) || 85) / 100;
@@ -605,7 +656,7 @@ const Core = (() => {
     return { linhas, taxaE, taxaS };
   }
 
-  return { r2, pad, ym, addMonths, addDays, daysIn, dateIn, monthDiff, todayISO, meioDe, vencimento, faturaAuto, gerarParcelas, indexar, resumo, saldoDevedor, dataCobranca, planejamento, apTabela, diasUteis, diasDaAjuda, categorias, gastosPorCaixinha, alertasCaixinha };
+  return { r2, pad, ym, addMonths, addDays, daysIn, dateIn, monthDiff, todayISO, meioDe, vencimento, faturaAuto, gerarParcelas, indexar, resumo, saldoDevedor, dataCobranca, planejamento, apTabela, diasUteis, diasDaAjuda, categorias, gastosPorCaixinha, alertasCaixinha, transferencias };
 })();
 
 </script>
@@ -780,6 +831,7 @@ function shell() {
         <button class="icon-btn" data-act="mes-hoje" aria-label="Voltar ao mês atual" title="Mês atual">${ico('cal')}</button>
       </div>
       <div class="spacer"></div>
+      <span id="mover-cx" class="google-slot"></span>
       <span id="alerta-cx" class="google-slot"></span>
       <span id="google-slot" class="google-slot"></span>
       <button class="btn sync-btn" id="btn-sync" data-act="sync" title="Baixar o que mudou em outro aparelho e enviar o daqui">${ico('sync')}<span class="act-label">Atualizar</span></button>
@@ -812,9 +864,63 @@ function render() {
   $('#mes-titulo').innerHTML = `${cap(mesNome(S.mes))}<span>${S.mes.slice(0, 4)}</span>`;
   const v = { resumo: vResumo, devedores: vDevedores, lancamentos: vLancamentos, pagamentos: vPagamentos, planejamento: vPlanejamento, ajustes: vAjustes }[S.view];
   $('#view').innerHTML = v();
-  pintarAlertaCx();
+  pintarAlertaCx(); pintarMover();
   if (focusBind) { const el = $(`[data-bind="${CSS.escape(focusBind)}"], [data-focus="${CSS.escape(focusBind)}"]`); if (el) { el.focus(); if (el.select && el.tagName === 'INPUT') el.select(); } }
   saveUI();
+}
+
+/* ===== Mover entre caixinhas ===== */
+function pintarMover() {
+  const el = $('#mover-cx'); if (!el) return;
+  const T = Core.transferencias(S.cfg, S.compras);
+  if (!T.itens.length) { el.innerHTML = ''; return; }
+  const total = T.grupos.reduce((s, g) => s + g.v, 0);
+  el.innerHTML = `<button class="btn mover-btn" data-act="mover-abrir" title="Transferências pendentes entre caixinhas">${ico('sync')}<span>Mover ${total ? brl(total) : ''} entre caixinhas${T.semCaixinha.length ? ` · ${T.semCaixinha.length} sem caixinha` : ''}</span></button>`;
+}
+function vMoverLista(T, noDialogo) {
+  if (!T.itens.length) return `<p class="muted" style="margin:0">Nada para mover. Toda compra de ${esc(S.cfg.eu)} desde ${dataBR(T.desde)} já foi resolvida.</p>`;
+  const resumo = T.grupos.map(g => `<div class="mover-linha"><div><span class="small muted">Tirar de</span><b>${esc(g.de)}</b></div>
+      <div class="mover-seta">→</div><div><span class="small muted">Colocar em</span><b>${esc(g.para)}</b></div><div class="mover-v">${brl(g.v)}</div></div>`).join('');
+  const detalhe = T.itens.map(t => `<tr${t.de ? '' : ' class="dim"'}>
+      <td class="wrap"><b style="color:var(--ink)">${esc(t.c)}</b><div class="small muted">${dataBR(t.dt)} · ${esc(t.m)}${t.n > 1 ? ` · ${t.n}x` : ''}</div>
+        <div class="small">${t.de ? `${esc(t.de)} → ${esc(t.para)}` : '<span class="owed">sem caixinha</span>'}</div>
+        ${t.de ? '' : `<div class="row-actions" style="margin-top:6px;justify-content:flex-start"><button class="btn small" data-act="mover-cat" data-id="${t.i}">Escolher caixinha</button><button class="btn link small" data-act="mover-feito" data-id="${t.i}" title="Essa compra não precisa sair de caixinha nenhuma">Não mover</button></div>`}</td>
+      <td class="n">${brl(t.v)}</td>
+      <td class="n" style="width:1%">${t.de
+        ? `<button class="btn small" data-act="mover-feito" data-id="${t.i}" title="Já movi" aria-label="${esc(t.c)}: já movi">${ico('check')}</button>`
+        : ''}</td></tr>`).join('');
+  const nOk = T.itens.filter(t => t.de).length;
+  return `${resumo ? `<div class="mover-resumo">${resumo}</div>` : ''}
+    ${T.semCaixinha.length ? `<p class="notice" style="margin:10px 0">${T.semCaixinha.length} compra(s) de ${esc(S.cfg.eu)} sem caixinha: escolha de qual caixinha sai, ou marque “Não mover” se ela já é paga direto pela caixinha de compras.</p>` : ''}
+    <details ${noDialogo ? 'open' : ''} class="mover-det"><summary class="small">Compra por compra (${T.itens.length})</summary>
+    <div class="tbl-wrap" style="margin-top:6px"><table class="contas-hoje"><tbody>${detalhe}</tbody></table></div></details>
+    ${nOk ? `<div style="display:flex;justify-content:flex-end;margin-top:10px"><button class="btn primary small" data-act="mover-tudo">${ico('check')}Já movi tudo (${nOk})</button></div>` : ''}`;
+}
+function dlgMover() {
+  const T = Core.transferencias(S.cfg, S.compras);
+  if (!T.itens.length) { toast('Nada para mover entre caixinhas'); return; }
+  const d = $('#dlg'); d.className = 'wide';
+  d.innerHTML = `<form method="dialog"><div class="dlg-head"><h2>Mover entre caixinhas</h2><button class="icon-btn" value="x" aria-label="Fechar">✕</button></div>
+    <div class="dlg-body"><div class="full" id="mover-corpo">${vMoverLista(T, true)}</div>
+    <p class="full small muted" style="margin:0">À vista sai para “${esc((S.cfg.plan.ap || {}).cxD || 'Compra 1 parcela')}”; parcelada sai pelo valor total para “${esc(T.grupos.find(g => /parcelad/i.test(g.para))?.para || 'Compras parceladas')}”. Depois de mover, mande o print das caixinhas para atualizar os saldos.</p></div>
+    <div class="dlg-foot"><div class="spacer"></div><button class="btn" value="x">Fechar</button></div></form>`;
+  if (!d.open) d.showModal();
+}
+function moverMarcar(ids) {
+  const P = S.cfg.plan; P.movFeito ??= {};
+  const hoje = Core.todayISO();
+  for (const id of ids) P.movFeito[id] = hoje;
+  // limpa marcas de compras que não existem mais
+  const vivos = new Set(S.compras.map(c => c.i));
+  for (const id of Object.keys(P.movFeito)) if (!vivos.has(id)) delete P.movFeito[id];
+  Store.mark('cfg'); render();
+  const d = $('#dlg');
+  if (d.open && $('#mover-corpo')) { const T = Core.transferencias(S.cfg, S.compras); if (T.itens.length) $('#mover-corpo').innerHTML = vMoverLista(T, true); else { d.close(); toast('Tudo movido'); } }
+}
+/* depois de cadastrar compras do dono, mostra logo o que mover */
+function talvezMover(antes) {
+  const T = Core.transferencias(S.cfg, S.compras);
+  if (T.itens.some(t => !antes.has(t.i))) setTimeout(dlgMover, 350);
 }
 
 /* aviso vermelho no cabeçalho quando uma caixinha do mês atual está perto de estourar */
@@ -1250,6 +1356,10 @@ function vPlanejamento() {
       <p class="small muted" style="margin:10px 0 0">Toque em <b>✓ Já saiu</b> quando pagar uma conta antes do dia. A marcação vale só para este mês.</p>
     </div></section>
 
+  <section class="sec" id="mover-sec"><div class="sec-head"><h2>Mover entre caixinhas</h2>
+    <p>Compras de ${esc(S.cfg.eu)} no cartão desde ${dataBR(S.cfg.plan.movDesde || '2026-12-01')}: o valor sai da caixinha da categoria e vai para a caixinha que paga a fatura.</p></div>
+    <div class="card">${vMoverLista(Core.transferencias(S.cfg, S.compras), false)}</div></section>
+
   ${vCaixinhasGasto()}`;
 }
 
@@ -1644,6 +1754,7 @@ function dlgColar(modo) {
   f.addEventListener('submit', e => {
     if (e.submitter && e.submitter.value !== 'ok') return;
     if (!lote || lote.erro) { e.preventDefault(); return; }
+    const antesMover = new Set(Core.transferencias(S.cfg, S.compras).itens.map(t => t.i));
     let nc = 0, np = 0;
     for (const c of lote.compras.filter(x => !x.erros.length)) {
       const cada = c.v / c.devs.length;
@@ -1657,6 +1768,7 @@ function dlgColar(modo) {
     for (const p of lote.pags.filter(x => !x.erros.length && !x.repetido)) { S.pags.push({ i: uid('p'), d: p.dev, m: p.meio, dt: p.dt, v: p.v, f: p.f }); np++; }
     reindex(); Store.mark(); render();
     toast([nc ? `${nc} compra(s)` : '', np ? `${np} pagamento(s)` : '', nx ? `${nx} caixinha(s)` : ''].filter(Boolean).join(' e ') + ' atualizados');
+    talvezMover(antesMover);
   });
   d.showModal(); setTimeout(() => $('#lote').focus(), 30);
 }
@@ -1742,6 +1854,7 @@ function dlgCompra(id, pre = {}) {
     if (!c && !x.devs.length) { e.preventDefault(); toast('Escolha pelo menos um devedor'); return; }
     if (!isFinite(x.total) || !x.total) { e.preventDefault(); toast('Valor inválido'); return; }
     if (x.ini > x.n) { e.preventDefault(); toast('A parcela inicial passa do total'); return; }
+    const antesMover = new Set(Core.transferencias(S.cfg, S.compras).itens.map(t => t.i));
     const prim = x.tipo === 'cartao' ? '' : x.prim;
     const f1 = pintarFatura(x);
     if (c) {
@@ -1759,6 +1872,7 @@ function dlgCompra(id, pre = {}) {
       toast(x.devs.length > 1 ? `Lançada para ${x.devs.length} pessoas` : 'Compra lançada');
     }
     reindex(); render();
+    talvezMover(antesMover);
   });
   d.showModal();
   setTimeout(() => (c ? $('[name=c]', f) : $('[name=c]', f)).focus(), 30);
@@ -1890,6 +2004,10 @@ document.addEventListener('click', async e => {
     case 'obs': dlgObs(t.dataset.n || S.devSel, t.dataset.m || S.mes); break;
     case 'lf-st': S.lf.st = t.dataset.v; S.lf.lim = 80; render(); break;
     case 'lf-parc': S.lf.parc = t.checked; S.lf.lim = 80; render(); break;
+    case 'mover-abrir': dlgMover(); break;
+    case 'mover-feito': moverMarcar([t.dataset.id]); break;
+    case 'mover-tudo': moverMarcar(Core.transferencias(S.cfg, S.compras).itens.filter(x => x.de).map(x => x.i)); break;
+    case 'mover-cat': { const d = $('#dlg'); if (d.open) d.close(); dlgCompra(t.dataset.id); break; }
     case 'conta-saiu': case 'conta-volta': {
       const P = S.cfg.plan, mes = Core.todayISO().slice(0, 7);
       P.saiu ??= {};
