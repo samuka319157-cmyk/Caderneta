@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-04 08:00">
+<meta name="app-versao" content="2026-12-04 12:31">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -318,6 +318,21 @@ tr:hover .nota-bt.vazia,.nota-bt.vazia:focus-visible,.ledger-head .nota-bt.vazia
 #mover-corpo .tbl-wrap{overflow-x:hidden}
 #mover-corpo .row-actions{flex-wrap:wrap;gap:4px 10px}
 #mover-corpo .contas-hoje td.wrap{white-space:normal;width:100%}
+/* tela de bloqueio */
+#trava{position:fixed;inset:0;z-index:1000;background:var(--paper);display:flex;align-items:center;justify-content:center;padding:24px 16px;outline:none}
+.trava-caixa{width:100%;max-width:320px;display:flex;flex-direction:column;align-items:center;gap:14px}
+.trava-titulo{font-size:26px;font-weight:800;letter-spacing:-.02em}
+.trava-sub{color:var(--ink-2);min-height:20px;text-align:center;font-size:14px}
+.trava-pontos{display:flex;gap:14px;margin:6px 0 10px}
+.trava-pontos i{width:14px;height:14px;border-radius:50%;border:2px solid var(--ink-2)}
+.trava-pontos i.on{background:var(--ink);border-color:var(--ink)}
+.trava-pontos.treme{animation:treme .35s}
+@keyframes treme{20%,60%{transform:translateX(-8px)}40%,80%{transform:translateX(8px)}}
+.trava-teclado{display:grid;grid-template-columns:repeat(3,76px);gap:14px}
+.trava-teclado button{height:76px;border-radius:50%;border:1px solid var(--rule);background:var(--sheet);color:var(--ink);font:600 26px/1 inherit;cursor:pointer}
+.trava-teclado button:active{background:var(--sheet-2)}
+.trava-teclado .trava-bio{font-size:12.5px;font-weight:700;padding:0 4px}
+.trava-esqueci{margin-top:6px;border:0;background:0;color:var(--ink-3);font:inherit;font-size:13px;text-decoration:underline;cursor:pointer}
 
 </style>
 </head>
@@ -1501,6 +1516,7 @@ function vAjustes() {
     <p class="small muted">Mudar valor, dia, cartão ou rateio refaz só os meses ainda não cobrados. Lançamentos mensais que você editar ou excluir à mão ficam como estão.</p>
   </section>
 
+  ${vSeguranca()}
   ${vCompartilhar()}
 
   <section class="sec"><div class="sec-head"><h2>Limpeza automática</h2><p>Mantém o arquivo leve removendo faturas antigas. Antes de apagar, salva uma cópia no seu Google Drive.</p></div>
@@ -2095,6 +2111,7 @@ document.addEventListener('click', async e => {
       if (await confirmar('Sair da conta Google neste aparelho? Os dados continuam no seu Drive e uma cópia fica neste navegador.', 'Desconectar')) { await Store.flush(true); Auth.sair(); location.reload(); }
       break;
     case 'ver-atualizacao': await Atualiza.verificar(true); break;
+    case 'pin-ativar': case 'pin-trocar': case 'pin-desativar': case 'bio-ativar': case 'bio-desativar': await acaoSeguranca(a); break;
     case 'exp-json': salvarArquivo(`caderneta-backup-${Core.todayISO()}.json`, JSON.stringify({ app: 'caderneta', versao: 1, cfg: S.cfg, compras: S.compras, pags: S.pags })); break;
     case 'exp-csv': {
       const q = s => `"${String(s).replace(/"/g, '""')}"`;
@@ -3607,6 +3624,319 @@ setInterval(() => { if (S.ready && Store.mode === 'drive') posCarga(); }, 60 * 6
 
 </script>
 <script>
+/* ===== Bloqueio: PIN + Face ID / digital =====
+   Metodologia do Prumo, adaptada: aqui não há frase-senha (os dados vêm do Google Drive).
+   Ao ativar o PIN, o app gera uma chave aleatória (DK, 32 bytes) que cifra a cópia local
+   dos dados. O PIN abre a DK (PBKDF2 150.000 iterações + sal); a biometria abre a DK por
+   passkey: modo PRF (os 32 bytes da passkey cifram a DK) ou modo trava (chave AES não
+   exportável no IndexedDB, liberada depois da biometria). */
+const TR_LOCK = 'caderneta.lock', TR_FID = 'caderneta.fid', TR_SESS = 'caderneta.sess', TR_TENT = 'caderneta.tent';
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/i.test(navigator.userAgent);
+const BIO = isIOS ? 'Face ID' : isAndroid ? 'Digital' : 'Biometria';
+const BIO_REQ = isIOS ? 'iPhone com iOS 18 ou mais novo' : isAndroid ? 'Android com Chrome e bloqueio de tela por digital' : 'aparelho com leitor biométrico';
+const te = new TextEncoder(), td = new TextDecoder();
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+const b64 = u => { let s = ''; u = new Uint8Array(u); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+const ub64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+async function aesKey(raw) { return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']); }
+async function seal(keyRaw, obj) {
+  const iv = rnd(12), k = keyRaw instanceof CryptoKey ? keyRaw : await aesKey(keyRaw);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, te.encode(JSON.stringify(obj)));
+  return { iv: b64(iv), data: b64(new Uint8Array(ct)) };
+}
+async function unseal(keyRaw, box) {
+  const k = keyRaw instanceof CryptoKey ? keyRaw : await aesKey(keyRaw);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ub64(box.iv) }, k, ub64(box.data));
+  return JSON.parse(td.decode(pt));
+}
+async function chavePin(pin, salt, it) {
+  const base = await crypto.subtle.importKey('raw', te.encode(pin), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: it, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+// ---- IndexedDB ----
+function idb() { return new Promise((res, rej) => { const r = indexedDB.open('caderneta', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function idbGet(k) { const db = await idb(); return new Promise((res, rej) => { const q = db.transaction('kv', 'readonly').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function idbSet(k, v) { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); v === undefined ? tx.objectStore('kv').delete(k) : tx.objectStore('kv').put(v, k); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); }
+
+/* ---- Face ID / digital via passkey (extensão PRF, com modo trava como alternativa) ---- */
+async function prfEval(credId, salt) {
+  const a = await navigator.credentials.get({ publicKey: { challenge: rnd(32), rpId: location.hostname, allowCredentials: [{ type: 'public-key', id: credId, transports: ['internal', 'hybrid'] }], timeout: 120000, userVerification: 'required', extensions: { prf: { eval: { first: salt } } } } });
+  const r = a.getClientExtensionResults().prf?.results?.first;
+  if (!r) throw new Error(`Este aparelho não liberou a chave da ${BIO.toLowerCase()}.`);
+  return new Uint8Array(r);
+}
+function bioError(e) {
+  const n = e && e.name;
+  if (n === 'NotAllowedError' || n === 'AbortError') return new Error('Cancelado ou tempo esgotado. Tente de novo.');
+  if (n === 'InvalidStateError') return new Error('Já existe uma chave da Caderneta neste aparelho. Tente de novo.');
+  if (isAndroid) return new Error('O gerenciador de senhas do Android não conseguiu criar a chave. Confira: Configurações → Senhas e contas → serviço preferido = Google, digital cadastrada no bloqueio de tela, e tente de novo.');
+  return new Error(`Não foi possível ativar ${BIO} (${(e && e.message) || n || 'erro desconhecido'}).`);
+}
+async function bioCheck(id) {
+  await navigator.credentials.get({ publicKey: { challenge: rnd(32), rpId: location.hostname, allowCredentials: [{ type: 'public-key', id: ub64(id), transports: ['internal', 'hybrid'] }], userVerification: 'required', timeout: 120000 } });
+}
+
+const Trava = {
+  dk: null,                 // chave dos dados (32 bytes), só na memória depois de desbloquear
+  aberto: null,             // cópia local já decifrada
+  bloqueado: false,
+  escondidoEm: 0,
+  minutos: 5,               // pede de novo depois de 5 min em segundo plano
+  cfg() { try { return JSON.parse(localStorage.getItem(TR_LOCK) || 'null'); } catch (e) { return null; } },
+  fid() { try { return JSON.parse(localStorage.getItem(TR_FID) || 'null'); } catch (e) { return null; } },
+  ativo() { return !!this.cfg(); },
+  async bioDisponivel() {
+    try { return !!(window.PublicKeyCredential && location.hostname && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { return false; }
+  },
+
+  /* cópia local cifrada com a DK */
+  async lerCacheCifrado() {
+    const r = localStorage.getItem('caderneta-dados'); if (!r) return null;
+    const j = JSON.parse(r);
+    if (!j || !j.cifrado) return j;                       // ainda em texto (antes de ativar)
+    return unseal(this.dk, j.cifrado);
+  },
+  async gravarCache(p) { localStorage.setItem('caderneta-dados', JSON.stringify({ cifrado: await seal(this.dk, p) })); },
+
+  /* sessão: depois de desbloquear, recarregar a página (login do Google, atualização) não pede o PIN de novo por 10 min */
+  lembrarSessao() { try { sessionStorage.setItem(TR_SESS, JSON.stringify({ dk: b64(this.dk), t: Date.now() })); } catch (e) { } },
+  sessao() { try { const s = JSON.parse(sessionStorage.getItem(TR_SESS) || 'null'); if (s && Date.now() - s.t < 10 * 60000) return ub64(s.dk); } catch (e) { } return null; },
+
+  async entrarCom(dk) {
+    this.dk = dk;
+    this.aberto = await this.lerCacheCifrado();
+    this.bloqueado = false;
+    localStorage.removeItem(TR_TENT);
+    this.lembrarSessao();
+  },
+
+  /* ---- PIN ---- */
+  async criar(pin) {
+    const dk = rnd(32), salt = rnd(16), it = 150000;
+    const box = await seal(await chavePin(pin, salt, it), { dk: b64(dk) });
+    this.dk = dk;
+    const atual = S.ready ? Store.pacote() : null;
+    localStorage.setItem(TR_LOCK, JSON.stringify({ v: 1, len: pin.length, salt: b64(salt), it, box }));
+    if (atual) await this.gravarCache(atual);
+    this.lembrarSessao();
+  },
+  async abrirPin(pin) {
+    const c = this.cfg();
+    try {
+      const o = await unseal(await chavePin(pin, ub64(c.salt), c.it), c.box);
+      await this.entrarCom(ub64(o.dk));
+      return true;
+    } catch (e) { return false; }
+  },
+  async trocarPin(novo) {
+    const c = this.cfg(), salt = rnd(16);
+    c.box = await seal(await chavePin(novo, salt, c.it), { dk: b64(this.dk) });
+    c.salt = b64(salt); c.len = novo.length;
+    localStorage.setItem(TR_LOCK, JSON.stringify(c));
+  },
+  async desativar() {
+    const p = S.ready ? Store.pacote() : this.aberto;
+    await this.esquecerBio();
+    localStorage.removeItem(TR_LOCK); localStorage.removeItem(TR_TENT);
+    try { sessionStorage.removeItem(TR_SESS); } catch (e) { }
+    if (p) localStorage.setItem('caderneta-dados', JSON.stringify(p));
+    this.dk = null;
+  },
+  /* esqueci o PIN: apaga só o que está neste aparelho; os dados voltam do Google Drive */
+  async esquecer() {
+    await this.esquecerBio();
+    for (const k of [TR_LOCK, TR_TENT, 'caderneta-dados', 'caderneta-pendente']) localStorage.removeItem(k);
+    try { sessionStorage.removeItem(TR_SESS); } catch (e) { }
+    this.dk = null;
+  },
+
+  /* ---- biometria ---- */
+  async ativarBio() {
+    if (!window.PublicKeyCredential) throw new Error(`Este navegador não suporta ${BIO} para apps web.`);
+    const SEC = { dk: b64(this.dk) };
+    const salt = rnd(32);
+    const opts = (rk, ext) => ({ publicKey: {
+      challenge: rnd(32), rp: { name: 'Caderneta', id: location.hostname }, user: { id: rnd(16), name: 'caderneta', displayName: 'Caderneta' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: rk, requireResidentKey: rk === 'required', userVerification: 'required' },
+      timeout: 120000, extensions: ext } });
+    // do mais forte para o mais compatível; para na hora se o usuário cancelar
+    const tries = [['preferred', { prf: {} }], ['discouraged', { prf: {} }], ['discouraged', {}]];
+    let cred = null, last = null;
+    for (const [rk, ext] of tries) {
+      try { cred = await navigator.credentials.create(opts(rk, ext)); break; }
+      catch (e) { last = e; if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) throw bioError(e); }
+    }
+    if (!cred) throw bioError(last);
+    const id = b64(new Uint8Array(cred.rawId));
+    toast(isIOS ? 'Confirme mais uma vez para concluir.' : 'Encoste o dedo mais uma vez para concluir.', 3000);
+    const prfOn = cred.getClientExtensionResults().prf?.enabled !== false;
+    if (prfOn) {
+      try {
+        const key = await prfEval(new Uint8Array(cred.rawId), salt);
+        localStorage.setItem(TR_FID, JSON.stringify({ mode: 'prf', id, salt: b64(salt), box: await seal(key, SEC) }));
+        return 'prf';
+      } catch (e) { if (e && (e.name === 'NotAllowedError' || e.name === 'AbortError')) throw bioError(e); /* sem PRF: modo trava */ }
+    } else {
+      try { await bioCheck(id); } catch (e) { throw bioError(e); }
+    }
+    // modo trava: chave do próprio aparelho, não exportável, liberada só depois da biometria
+    const dk = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    await idbSet('bioKey', dk);
+    localStorage.setItem(TR_FID, JSON.stringify({ mode: 'gate', id, box: await seal(dk, SEC) }));
+    return 'gate';
+  },
+  async abrirBio() {
+    const f = this.fid(); if (!f) throw new Error('Biometria não ativada');
+    let SEC;
+    if (f.mode === 'gate') {
+      await bioCheck(f.id);
+      const k = await idbGet('bioKey'); if (!k) throw new Error(`A chave da ${BIO.toLowerCase()} sumiu deste aparelho. Entre com o PIN e ative de novo.`);
+      SEC = await unseal(k, f.box);
+    } else {
+      SEC = await unseal(await prfEval(ub64(f.id), ub64(f.salt)), f.box);
+    }
+    await this.entrarCom(ub64(SEC.dk));
+  },
+  async esquecerBio() { localStorage.removeItem(TR_FID); try { await idbSet('bioKey', undefined); } catch (e) { } },
+
+  /* ---- tela de bloqueio ---- */
+  espera() {
+    let t = null; try { t = JSON.parse(localStorage.getItem(TR_TENT) || 'null'); } catch (e) { }
+    if (!t || t.n < 5) return 0;
+    const seg = 30 * Math.pow(2, Math.min(t.n - 5, 5));       // 30 s, 60 s, 120 s…
+    return Math.max(0, t.t + seg * 1000 - Date.now());
+  },
+  errou() {
+    let t = null; try { t = JSON.parse(localStorage.getItem(TR_TENT) || 'null'); } catch (e) { }
+    t = { n: (t ? t.n : 0) + 1, t: Date.now() };
+    localStorage.setItem(TR_TENT, JSON.stringify(t));
+  },
+  pedir() {
+    return new Promise(resolve => {
+      this.bloqueado = true;
+      const c = this.cfg(), f = this.fid(), len = c.len;
+      let pin = '', ocupado = false;
+      const el = document.createElement('div');
+      el.id = 'trava'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Caderneta bloqueada');
+      const teclas = ['1', '2', '3', '4', '5', '6', '7', '8', '9', f ? 'bio' : '', '0', 'apagar'];
+      el.innerHTML = `<div class="trava-caixa">
+        <div class="trava-titulo">Caderneta</div>
+        <div class="trava-sub" id="trava-msg">Digite seu PIN</div>
+        <div class="trava-pontos" aria-hidden="true">${'<i></i>'.repeat(len)}</div>
+        <div class="trava-teclado">${teclas.map(k => k === '' ? '<span></span>'
+          : k === 'bio' ? `<button type="button" data-k="bio" class="trava-bio" aria-label="Entrar com ${BIO}">${BIO}</button>`
+          : k === 'apagar' ? `<button type="button" data-k="apagar" aria-label="Apagar">⌫</button>`
+          : `<button type="button" data-k="${k}">${k}</button>`).join('')}</div>
+        <button type="button" class="trava-esqueci" data-k="esqueci">Esqueci o PIN</button></div>`;
+      document.body.appendChild(el);
+      const msg = t => { el.querySelector('#trava-msg').textContent = t; };
+      const pintar = () => el.querySelectorAll('.trava-pontos i').forEach((p, i) => p.classList.toggle('on', i < pin.length));
+      const sair = () => { el.remove(); this.bloqueado = false; resolve(true); };
+      const tentarPin = async () => {
+        const w = this.espera();
+        if (w) { msg(`Muitas tentativas. Espere ${Math.ceil(w / 1000)} s.`); pin = ''; pintar(); return; }
+        ocupado = true; msg('Conferindo…');
+        const ok = await this.abrirPin(pin);
+        ocupado = false;
+        if (ok) return sair();
+        this.errou(); pin = ''; pintar();
+        el.querySelector('.trava-pontos').classList.remove('treme'); void el.offsetWidth; el.querySelector('.trava-pontos').classList.add('treme');
+        const w2 = this.espera();
+        msg(w2 ? `PIN errado. Espere ${Math.ceil(w2 / 1000)} s.` : 'PIN errado. Tente de novo.');
+      };
+      const tentarBio = async () => {
+        if (ocupado) return; ocupado = true; msg(`Confirme com ${BIO}…`);
+        try { await this.abrirBio(); ocupado = false; sair(); }
+        catch (e) { ocupado = false; msg(e && e.name === 'NotAllowedError' ? 'Digite seu PIN' : (e.message || 'Digite seu PIN')); }
+      };
+      el.addEventListener('click', async e => {
+        const b = e.target.closest('[data-k]'); if (!b || ocupado) return;
+        const k = b.dataset.k;
+        if (k === 'bio') return tentarBio();
+        if (k === 'esqueci') {
+          if (!confirm('Esqueceu o PIN? A cópia dos dados neste aparelho será apagada e o PIN desativado. Os dados voltam do seu Google Drive ao reconectar; o que ainda não tinha sido enviado ao Drive se perde. Continuar?')) return;
+          await this.esquecer(); location.reload(); return;
+        }
+        if (k === 'apagar') { pin = pin.slice(0, -1); pintar(); return; }
+        if (pin.length >= len) return;
+        pin += k; pintar();
+        if (pin.length === len) tentarPin();
+      });
+      el.addEventListener('keydown', e => {
+        if (/^\d$/.test(e.key)) el.querySelector(`[data-k="${e.key}"]`)?.click();
+        else if (e.key === 'Backspace') el.querySelector('[data-k="apagar"]')?.click();
+      });
+      el.tabIndex = -1; el.focus();
+      if (f) setTimeout(tentarBio, 250);
+    });
+  },
+};
+/* ao voltar depois de alguns minutos em segundo plano, pede de novo */
+document.addEventListener('visibilitychange', () => {
+  if (!Trava.ativo() || !S.ready) return;
+  if (document.hidden) { Trava.escondidoEm = Date.now(); return; }
+  if (Trava.escondidoEm && !Trava.bloqueado && Date.now() - Trava.escondidoEm > Trava.minutos * 60000) {
+    try { sessionStorage.removeItem(TR_SESS); } catch (e) { }
+    Trava.pedir();
+  }
+});
+
+/* ---- Ajustes: segurança ---- */
+function vSeguranca() {
+  const on = Trava.ativo(), f = Trava.fid();
+  return `<section class="sec" id="sec-seguranca"><div class="sec-head"><h2>Segurança</h2>
+    <p>${on ? `A Caderneta pede o PIN ao abrir${f ? ` ou ${BIO}` : ''}, e de novo depois de ${Trava.minutos} min em segundo plano. A cópia dos dados neste aparelho fica cifrada.` : 'Peça um PIN ao abrir a Caderneta neste aparelho. Depois dá para usar Face ID no iPhone ou a digital no Android.'}</p></div>
+    <div class="card"><dl class="kv">
+      <dt>PIN<small>${on ? `${Trava.cfg().len} dígitos, só neste aparelho` : 'desativado'}</small></dt>
+      <dd><div class="row-actions">${on ? `<button class="btn small" data-act="pin-trocar">Trocar PIN</button><button class="btn link danger small" data-act="pin-desativar">Desativar</button>` : `<button class="btn primary small" data-act="pin-ativar">Ativar PIN</button>`}</div></dd>
+      ${on ? `<dt>${BIO}<small>${f ? `ativado (${f.mode === 'prf' ? 'chave da passkey' : 'modo trava'})` : BIO_REQ}</small></dt>
+      <dd><div class="row-actions">${f ? `<button class="btn link danger small" data-act="bio-desativar">Desativar</button>` : `<button class="btn small" data-act="bio-ativar" id="bio-ativar">Ativar ${BIO}</button>`}</div></dd>` : ''}
+    </dl></div></section>`;
+}
+function dlgPin(trocar) {
+  const d = $('#dlg'); d.className = '';
+  d.innerHTML = `<form method="dialog" id="f-pin"><div class="dlg-head"><h2>${trocar ? 'Trocar PIN' : 'Criar PIN'}</h2><button class="icon-btn" value="x" formnovalidate aria-label="Fechar">✕</button></div>
+    <div class="dlg-body">
+      <label class="field full">${trocar ? 'Novo PIN' : 'PIN'} (4 a 6 números)<input name="p1" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" autocomplete="new-password" required></label>
+      <label class="field full">Repita o PIN<input name="p2" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" autocomplete="new-password" required></label>
+      <p class="full small muted" style="margin:0">O PIN vale só para este aparelho. Se esquecer, dá para apagar a cópia local e baixar tudo de novo do Google Drive.</p></div>
+    <div class="dlg-foot"><div class="spacer"></div><button class="btn" value="x" formnovalidate>Cancelar</button><button class="btn primary" value="ok">${trocar ? 'Trocar' : 'Ativar'}</button></div></form>`;
+  const f = $('#f-pin');
+  f.addEventListener('submit', async e => {
+    if (e.submitter && e.submitter.value !== 'ok') return;
+    e.preventDefault();
+    const p1 = f.p1.value.trim(), p2 = f.p2.value.trim();
+    if (!/^\d{4,6}$/.test(p1)) { toast('O PIN precisa ter de 4 a 6 números'); return; }
+    if (p1 !== p2) { toast('Os dois PINs não são iguais'); return; }
+    if (trocar) await Trava.trocarPin(p1); else await Trava.criar(p1);
+    d.close(); render();
+    toast(trocar ? 'PIN trocado' : 'PIN ativado');
+    if (!trocar && await Trava.bioDisponivel()) {
+      if (await confirmar(`Abrir a Caderneta com ${BIO} também? O PIN continua valendo.`, `Ativar ${BIO}`)) acaoSeguranca('bio-ativar');
+    }
+  });
+  d.showModal(); setTimeout(() => f.p1.focus(), 30);
+}
+async function acaoSeguranca(a) {
+  if (a === 'pin-ativar') return dlgPin(false);
+  if (a === 'pin-trocar') return dlgPin(true);
+  if (a === 'pin-desativar') {
+    if (!await confirmar(`Desativar o PIN${Trava.fid() ? ` e o ${BIO}` : ''}? A Caderneta vai abrir direto neste aparelho.`, 'Desativar')) return;
+    await Trava.desativar(); render(); toast('PIN desativado'); return;
+  }
+  if (a === 'bio-ativar') {
+    if (!await Trava.bioDisponivel()) { toast(`${BIO} não está disponível neste aparelho (${BIO_REQ}).`); return; }
+    try { const m = await Trava.ativarBio(); render(); toast(`${BIO} ativado${m === 'gate' ? ' (modo trava)' : ''}`); }
+    catch (e) { toast(e.message || `Não consegui ativar ${BIO}`); }
+    return;
+  }
+  if (a === 'bio-desativar') { await Trava.esquecerBio(); render(); toast(`${BIO} desativado`); }
+}
+
 /* ===== Login Google e gravação no Google Drive ===== */
 const GIS = 'https://accounts.google.com/gsi/client';
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
@@ -3655,14 +3985,15 @@ const Auth = {
     localStorage.setItem('caderneta-estado', estado);
     localStorage.setItem('caderneta-redir-t', String(Date.now()));
     // guarda o que ainda não subiu para enviar na volta
-    try { if (S.ready) { if (Store.dirty.size || Store.busy) localStorage.setItem('caderneta-pendente', '1'); Store.cache(); } } catch (e) { }
+    let gravando = Promise.resolve();
+    try { if (S.ready) { if (Store.dirty.size || Store.busy) localStorage.setItem('caderneta-pendente', '1'); gravando = Store.cache(); } } catch (e) { }
     const u = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     const prm = { client_id: this.clientId, redirect_uri: this.retorno, response_type: 'token', scope: SCOPE, include_granted_scopes: 'true', state: estado };
     const pr = silencioso ? 'none' : (this.jaConectou ? '' : 'consent');
     if (pr) prm.prompt = pr;
     for (const [k, v] of Object.entries(prm)) u.searchParams.set(k, v);
     this.saindo = true;
-    location.assign(u.toString());
+    Promise.resolve(gravando).finally(() => location.assign(u.toString()));
   },
   get clientId() { return localStorage.getItem('caderneta-clientid') || CLIENT_ID_PADRAO; },
   set clientId(v) { localStorage.setItem('caderneta-clientid', v); },
@@ -3942,8 +4273,23 @@ function pintarSync() {
 const Store = {
   mode: 'local', dirty: new Set(), timer: null, busy: false, err: null, ultimo: null, precisaClique: false, tentando: false,
   pacote() { S.cfg.atualizado ??= AGORA(); return { app: 'caderneta', versao: 1, cfg: S.cfg, compras: S.compras, pags: S.pags }; },
-  cache(p) { try { localStorage.setItem('caderneta-dados', JSON.stringify(p || this.pacote())); } catch (e) { } },
-  lerCache() { try { const r = localStorage.getItem('caderneta-dados'); return r ? JSON.parse(r) : null; } catch (e) { return null; } },
+  cacheP: Promise.resolve(),
+  cache(p) {
+    const pac = p || this.pacote();
+    if (Trava.ativo()) {
+      if (!Trava.dk) return this.cacheP;                    // bloqueado: não grava por cima da cópia cifrada
+      Trava.aberto = pac;
+      // grava em sequência, sempre a versão mais nova
+      this.cacheP = this.cacheP.then(() => Trava.gravarCache(pac)).catch(e => console.warn('cache cifrado', e));
+      return this.cacheP;
+    }
+    try { localStorage.setItem('caderneta-dados', JSON.stringify(pac)); } catch (e) { }
+    return this.cacheP;
+  },
+  lerCache() {
+    if (Trava.ativo()) return Trava.aberto;
+    try { const r = localStorage.getItem('caderneta-dados'); const j = r ? JSON.parse(r) : null; return j && j.cifrado ? null : j; } catch (e) { return null; }
+  },
   mark() { S.cfg.atualizado = AGORA(); this.dirty.add('tudo'); status(); clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 1200); },
   markAll() { this.mark(); },
   /* registra uma exclusão feita de propósito, para ela não voltar do outro aparelho */
@@ -4149,7 +4495,7 @@ const Atualiza = {
     try { localStorage.setItem('caderneta-atualizou', JSON.stringify({ v: this.nova, t: Date.now() })); } catch (e) { }
     toast('Atualizando o app…');
     Auth.saindo = true;
-    setTimeout(() => location.reload(), 600);
+    setTimeout(() => Promise.resolve(Store.cacheP).finally(() => location.reload()), 600);
   },
   aviso() {
     if ($('#aviso-versao')) return;
@@ -4247,6 +4593,12 @@ function abrirLocal() {
 async function boot() {
   $('#app').innerHTML = '<div class="empty" style="padding-top:120px">Carregando…</div>';
   Auth.lerRetorno(); Auth.lerToken();
+  if (Trava.ativo() && !Trava.dk) {
+    const s = Trava.sessao();
+    if (s) { try { await Trava.entrarCom(s); } catch (e) { Trava.dk = null; } }
+    if (!Trava.dk) { $('#app').innerHTML = ''; await Trava.pedir(); }
+    $('#app').innerHTML = '<div class="empty" style="padding-top:120px">Carregando…</div>';
+  }
   if (localStorage.getItem('caderneta-pendente') && Auth.token) { localStorage.removeItem('caderneta-pendente'); Store.dirty.add('tudo'); }
   if (Auth.erroRetorno && Auth.erroRetorno !== 'login_required' && Auth.erroRetorno !== 'interaction_required')
     setTimeout(() => toast(Auth.erroRetorno === 'access_denied' ? 'Você cancelou a entrada no Google' : Auth.erroRetorno === 'redirect_uri_mismatch' ? 'Endereço de retorno não cadastrado no Google Cloud' : 'Não consegui entrar na conta Google'), 600);
