@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-09 10:44">
+<meta name="app-versao" content="2026-12-09 10:56">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -1642,10 +1642,23 @@ function dlgRateio(i) {
           <input name="v-${esc(n)}" inputmode="decimal" value="${atual.has(n) ? esc(numBR(atual.get(n))) : ''}" placeholder="0,00" style="width:90px;border:1px solid var(--rule);border-radius:6px;padding:4px 6px;text-align:right;background:var(--sheet)"></label>`).join('')}
       </div>
       <p class="full" style="margin:0" id="rat-soma"></p>
+      <div class="full rat-desde"><label class="field">Os valores acima valem a partir da fatura de
+        <select name="desde">${(() => { const cur = Core.todayISO().slice(0, 7); const ms = []; for (let k = -6; k <= 12; k++) ms.push(Core.addMonths(cur, k)); return ms.map(m => `<option value="${m}" ${m === cur ? 'selected' : ''}>${mesCurto(m)}</option>`).join(''); })()}</select></label>
+        <div id="rat-antes"></div></div>
     </div>
     <div class="dlg-foot"><button class="btn" type="button" id="rat-igual">Dividir igualmente</button><div class="spacer"></div>
       <button class="btn" value="x" formnovalidate>Cancelar</button><button class="btn primary" value="ok">Salvar rateio</button></div></form>`;
   const f = $('#f-rat');
+  // valores de antes: o que cada pessoa pagava no último lançamento antes do mês escolhido
+  const pintarAntes = () => {
+    const desde = f.elements.desde.value;
+    const ant = Recorr.valoresAntes(cob, desde);
+    const quem = [...new Set([...ant.keys(), ...atual.keys()])];
+    $('#rat-antes').innerHTML = quem.length ? `<p class="small muted" style="margin:8px 0 4px">Antes disso, cada um pagava (os meses anteriores ficam com estes valores):</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 14px">${quem.map(n => `<label style="display:flex;align-items:center;gap:8px"><span style="flex:1">${esc(n)}</span><input name="a-${esc(n)}" inputmode="decimal" value="${ant.has(n) ? esc(numBR(ant.get(n))) : ''}" placeholder="—" style="width:90px;border:1px solid var(--rule);border-radius:6px;padding:4px 6px;text-align:right;background:var(--sheet)"></label>`).join('')}</div>` : '';
+  };
+  f.elements.desde.addEventListener('change', pintarAntes); pintarAntes();
+  const lerAntes = () => [...f.querySelectorAll('#rat-antes input')].map(x => ({ d: x.name.slice(2), v: parseNum(x.value) })).filter(x => isFinite(x.v) && x.v > 0);
   const ler = () => [...f.querySelectorAll('input[name=p]:checked')].map(x => ({ d: x.value, v: parseNum(f.elements['v-' + x.value].value) }));
   const soma = () => { const r = ler(); const s = r.reduce((a, x) => a + (isFinite(x.v) ? x.v : 0), 0); $('#rat-soma').innerHTML = `Soma: <b>${brl(s)}</b> de ${brl(cob.v)}${Math.abs(cob.v - s) > 0.05 ? ` <span class="chip warn">faltam ${brl(cob.v - s)}</span>` : ''}`; };
   f.addEventListener('input', soma); f.addEventListener('change', soma); soma();
@@ -1658,8 +1671,16 @@ function dlgRateio(i) {
     if (e.submitter && e.submitter.value !== 'ok') return;
     const r = ler();
     if (r.some(x => !isFinite(x.v) || x.v <= 0)) { e.preventDefault(); toast('Informe o valor de cada pessoa marcada'); return; }
+    const desde = f.elements.desde.value;
+    const antes = lerAntes();
+    const mudou = r.length !== antes.length || r.some(x => !antes.some(a => a.d === x.d && Math.abs(a.v - x.v) < 0.005));
     cob.rateio = r;
-    Recorr.regenerar(cob.id); reindex(); Store.mark(); render(); toast('Rateio salvo');
+    if (mudou && antes.length) {
+      const n = Recorr.mudarPreco(cob, desde, antes);
+      Recorr.regenerar(cob.id, desde);
+      toast(`Novo valor a partir de ${mesCurto(desde)}${n ? ` · ${n} lançamento(s) anteriores corrigidos` : ''}`);
+    } else { Recorr.regenerar(cob.id); toast('Rateio salvo'); }
+    reindex(); Store.mark(); render();
   });
   d.showModal();
 }
@@ -3426,6 +3447,35 @@ const Recorr = {
     return { ini: R.desde > primeiroMantido ? R.desde : primeiroMantido, fim: Core.addMonths(cur, R.meses) };
   },
 
+  /* rateio que valia em cada mês: cob.hist guarda os valores antigos, cada um
+     válido até (sem incluir) o mês "ate"; depois do último vale cob.rateio */
+  rateioDe(cob, mes) {
+    const h = (cob.hist || []).filter(x => mes < x.ate).sort((a, b) => a.ate.localeCompare(b.ate))[0];
+    return h ? h.rateio : (cob.rateio || []);
+  },
+  /* valor que cada pessoa pagava no último mês antes de "ate" (pelo lançamento que existe) */
+  valoresAntes(cob, ate) {
+    const out = new Map();
+    const ls = S.compras.filter(c => c.rec === cob.id && this.mesDe(c) < ate).sort((a, b) => this.mesDe(b).localeCompare(this.mesDe(a)));
+    for (const c of ls) if (!out.has(c.d)) out.set(c.d, Math.round(c.v * 100) / 100);
+    return out;
+  },
+  /* mudança de preço a partir do mês "desde": guarda o rateio anterior para os meses
+     de antes e corrige lançamentos automáticos desses meses que estejam com outro valor */
+  mudarPreco(cob, desde, anterior) {
+    cob.hist = (cob.hist || []).filter(h => h.ate < desde).concat([{ ate: desde, rateio: anterior }]);
+    const ini = (cob.hist.filter(h => h.ate < desde).map(h => h.ate).sort().pop()) || '0000-00';
+    const val = new Map(anterior.map(r => [r.d, r.v]));
+    let n = 0;
+    for (const c of S.compras) {
+      if (c.rec !== cob.id || c.man) continue;
+      const m = this.mesDe(c);
+      if (m < ini || m >= desde || !val.has(c.d) || Math.abs(c.v - val.get(c.d)) < 0.005) continue;
+      c.v = val.get(c.d); c.p = c.p.map(p => [p[0], c.v, p[2]]); n++;
+    }
+    return n;
+  },
+
   /* todas as vagas (cobrança × pessoa × mês) da janela atual */
   vagas() {
     const { ini, fim } = this.janela(); const out = [];
@@ -3433,7 +3483,7 @@ const Recorr = {
       if (!cob.rateio || !cob.rateio.length) continue;
       if (!Core.meioDe(S.cfg, cob.m)) continue;
       for (let mes = ini; mes <= fim; mes = Core.addMonths(mes, 1))
-        for (const r of cob.rateio) if (r.v) out.push({ cob, r, mes, k: this.chave(cob.id, r.d, mes) });
+        for (const r of this.rateioDe(cob, mes)) if (r.v) out.push({ cob, r, mes, k: this.chave(cob.id, r.d, mes) });
     }
     return out;
   },
@@ -3576,10 +3626,10 @@ const Recorr = {
   },
 
   /* depois de mudar valor, dia, cartão ou rateio: refaz os meses que ainda não foram cobrados */
-  regenerar(cobId) {
+  regenerar(cobId, desde) {
     const cob = (S.cfg.cobr || []).find(c => c.id === cobId);
     const hoje = Core.todayISO(), cur = hoje.slice(0, 7);
-    const inicio = cob && Core.dataCobranca(S.cfg, cob, cur) > hoje ? cur : Core.addMonths(cur, 1);
+    const inicio = desde || (cob && Core.dataCobranca(S.cfg, cob, cur) > hoje ? cur : Core.addMonths(cur, 1));
     const antes = S.compras.length;
     S.compras = S.compras.filter(c => !(c.rec === cobId && !c.man && this.mesDe(c) >= inicio));
     const removidos = antes - S.compras.length;
