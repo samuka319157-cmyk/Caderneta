@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-04 12:51">
+<meta name="app-versao" content="2026-12-09 07:11">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -2949,7 +2949,10 @@ async function gerarImagemExtrato(nome, mes) {
   med.font = ff(500, 19, manrope);
   const obsL = D.obs ? quebrar(med, D.obs, W - pad * 2 - 54) : [];
   const alturaObs = obsL.length ? 18 + 30 + obsL.length * 27 + 22 : 0;
-  const H = alturaCabec + alturaCompras + alturaPagos + alturaObs + 70;
+  // prévia: saldo devedor dos 3 meses seguintes (compras do mês − pagamentos já feitos para ele)
+  const prox = [1, 2, 3].map(k => { const m = Core.addMonths(mes, k); const x = dadosDoExtrato(nome, m); return { m, total: x.total, pago: x.pago, falta: x.falta, venc: x.venc }; });
+  const alturaProx = 24 + 48 + prox.length * 50 + 10;
+  const H = alturaCabec + alturaCompras + alturaPagos + alturaProx + alturaObs + 70;
 
   const escala = Math.min(3, Math.max(2, 2400 / W));
   const cv = document.createElement('canvas');
@@ -3055,6 +3058,28 @@ async function gerarImagemExtrato(nome, mes) {
     ctx.fillText(brl(Math.abs(D.falta)), W - pad, y);
     y += 40;
   }
+
+  // próximos meses
+  y += 24;
+  ctx.textAlign = 'left'; ctx.fillStyle = IMG.ink2; ctx.font = ff(700, 18, manrope);
+  ctx.fillText('PRÉVIA DOS PRÓXIMOS MESES', pad, y);
+  ctx.strokeStyle = IMG.rule; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(pad, y + 14); ctx.lineTo(W - pad, y + 14); ctx.stroke();
+  y += 48;
+  prox.forEach((p, i) => {
+    const yy = y + i * 50;
+    if (i % 2 === 1) { ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.fillRect(pad - 10, yy - 30, W - pad * 2 + 20, 50); }
+    ctx.textAlign = 'left'; ctx.fillStyle = IMG.ink; ctx.font = ff(700, 20, manrope);
+    const rot = `${cap(mesNome(p.m))}/${p.m.slice(0, 4)}`;
+    ctx.fillText(rot, pad, yy);
+    const wr = ctx.measureText(rot).width;
+    const det = [p.venc ? `venc. ${dataBR(p.venc)}` : '', p.pago > 0.005 ? `já pago ${brl(p.pago)} de ${brl(p.total)}` : ''].filter(Boolean).join(' · ');
+    if (det) { ctx.fillStyle = IMG.ink3; ctx.font = ff(500, 16, manrope); ctx.fillText(det, pad + wr + 14, yy); }
+    ctx.textAlign = 'right'; ctx.font = ff(800, 22, manrope);
+    ctx.fillStyle = p.falta > 0.005 ? IMG.owed : p.falta < -0.005 ? IMG.credit : IMG.paid;
+    ctx.fillText((p.falta < -0.005 ? 'crédito ' : '') + brl(Math.abs(p.falta)), W - pad, yy);
+  });
+  y += prox.length * 50 + 10;
 
   // observação
   if (obsL.length) {
