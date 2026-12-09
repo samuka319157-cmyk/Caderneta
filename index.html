@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-09 12:36">
+<meta name="app-versao" content="2026-12-09 13:01">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -366,6 +366,10 @@ tr:hover .nota-bt.vazia,.nota-bt.vazia:focus-visible,.ledger-head .nota-bt.vazia
 
 /* título do mês com largura fixa: as setas não andam ao trocar de mês */
 .month h1{width:8.2em;flex:none;text-align:center;white-space:nowrap}
+
+/* seu extrato: parcelada que conta como à vista */
+.av-tg{display:inline-block;margin:0 0 0 8px;vertical-align:1px;font:inherit;font-size:11px;font-weight:600;padding:1px 7px;border-radius:99px;border:1px solid var(--rule);background:var(--sheet-2);color:var(--ink-2);cursor:pointer;white-space:nowrap}
+.av-tg.off{border-color:var(--owed);color:var(--owed);background:transparent}
 
 </style>
 </head>
@@ -1132,7 +1136,10 @@ function vDevedores() {
   pg.sort((a, b) => b.dt.localeCompare(a.dt));
   const soma = a => a.reduce((s, i) => s + i.v, 0);
   const devido = soma(parc), pago = soma(pg), falta = devido - pago;
-  const uma = soma(parc.filter(i => i.c.n === 1)), mais = soma(parc.filter(i => i.c.n > 1));
+  // no seu próprio extrato, uma parcelada pode ser marcada para contar como à vista (c.av)
+  const eu = n === S.cfg.eu;
+  const ehParc = i => i.c.n > 1 && !(eu && i.c.av);
+  const uma = soma(parc.filter(i => !ehParc(i))), mais = soma(parc.filter(ehParc));
   const uber = soma(parc.filter(i => /uber/i.test(i.c.c)));
   const st = Math.abs(falta) <= 0.01 ? 'quitado' : falta < 0 ? 'credito' : pago > 0 ? 'parcial' : 'aberto';
   const strip = Array.from({ length: 6 }, (_, i) => { const m = Core.addMonths(S.mes, i); return { m, ...Core.saldoDevedor(S.idx, S.pags, n, m) }; });
@@ -1144,7 +1151,7 @@ function vDevedores() {
   for (const i of parc) {
     const m = i.venc.slice(0, 7);
     if (mesesAgrupados && m !== lastM) { rows += `<tr><td colspan="6" style="background:var(--sheet-2);font-weight:700">${cap(mesNome(m))} ${m.slice(0, 4)} <span class="muted small">· ${brl(parc.filter(x => x.venc.slice(0, 7) === m).reduce((s, x) => s + x.v, 0))}</span></td></tr>`; lastM = m; }
-    rows += `<tr class="click" data-compra="${i.c.i}"><td class="wrap">${esc(i.c.c)}</td><td>${dataBR(i.c.dt)}</td><td><span class="dot" style="background:${meioCor(i.c.m)}"></span>${esc(i.c.m)}</td><td class="n">${i.k}/${i.c.n}</td><td class="n">${brl(i.v)}</td><td>${dataBR(i.venc)}</td></tr>`;
+    rows += `<tr class="click" data-compra="${i.c.i}"><td class="wrap">${esc(i.c.c)}${eu && i.c.n > 1 ? `<button class="av-tg${i.c.av ? ' off' : ''}" data-act="av-tg" data-id="${i.c.i}" title="${i.c.av ? 'Conta no valor à vista. Toque para voltar a contar como parcelado' : 'Conta no valor parcelado. Toque para contar como à vista'}">${i.c.av ? 'à vista' : 'parcelado'}</button>` : ''}</td><td>${dataBR(i.c.dt)}</td><td><span class="dot" style="background:${meioCor(i.c.m)}"></span>${esc(i.c.m)}</td><td class="n">${i.k}/${i.c.n}</td><td class="n">${brl(i.v)}</td><td>${dataBR(i.venc)}</td></tr>`;
   }
   return `<div class="dev-layout">
     <nav class="dev-list" aria-label="Devedores">${listHtml}</nav>
@@ -2154,6 +2161,7 @@ document.addEventListener('click', async e => {
     case 'lf-st': S.lf.st = t.dataset.v; S.lf.lim = 80; render(); break;
     case 'lf-parc': S.lf.parc = t.checked; S.lf.lim = 80; render(); break;
     case 'mover-abrir': dlgMover(); break;
+    case 'av-tg': { const c = S.compras.find(x => x.i === t.dataset.id); if (c) { if (c.av) delete c.av; else c.av = 1; Store.mark(); render(); toast(c.av ? `“${c.c}” passa a contar no à vista` : `“${c.c}” volta a contar no parcelado`); } break; }
     case 'mover-feito': moverMarcar([t.dataset.id]); break;
     case 'mover-tudo': moverMarcar(Core.transferencias(S.cfg, S.compras).itens.filter(x => x.de).map(x => x.i)); break;
     case 'mover-cat': { const d = $('#dlg'); if (d.open) d.close(); dlgCompra(t.dataset.id); break; }
