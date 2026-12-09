@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-09 10:56">
+<meta name="app-versao" content="2026-12-09 12:33">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -358,6 +358,11 @@ tr:hover .nota-bt.vazia,.nota-bt.vazia:focus-visible,.ledger-head .nota-bt.vazia
 .disp-card.quase .disp-v{color:var(--owed)}.disp-card.quase .disp-bar i{background:var(--owed)}
 .disp-card.fora{border-color:var(--stamp)}.disp-card.fora .disp-v{color:var(--stamp)}.disp-card.fora .disp-bar i{background:var(--stamp)}
 @media (max-width:600px){.disp-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.disp-card{padding:10px 12px}.disp-v{font-size:20px}}
+
+/* devedor: à vista e parcelado em duas linhas */
+.split-vp{display:flex;flex-direction:column;gap:6px}
+.split-vp .val{font-size:17px;line-height:1.2}
+.split-vp .sv-l + .sv-l{padding-top:6px;border-top:1px solid var(--rule)}
 
 </style>
 </head>
@@ -1147,7 +1152,7 @@ function vDevedores() {
         <div class="big"><div class="lbl">Falta ${periodo}</div><div class="val ${cls(falta)}" style="${falta <= 0.005 ? 'color:var(--paid)' : ''}">${brl(falta)}</div><div class="hint">${modo === 'mes' ? notaCel(n, S.mes) : st === 'quitado' ? 'fatura quitada' : st === 'credito' ? 'crédito a favor' : pago > 0 ? 'pagamento parcial' : 'nada recebido ainda'}</div></div>
         <div><div class="lbl">Parcelas</div><div class="val">${brl(devido)}</div><div class="hint">${parc.length} lançamentos</div></div>
         <div><div class="lbl">Pago</div><div class="val paid">${brl(pago)}</div><div class="hint">${pg.length} pagamentos</div></div>
-        <div><div class="lbl">À vista / parcelado</div><div class="val" style="font-size:15px;line-height:1.35">${brl(uma)}<br><span class="muted">${brl(mais)}</span></div><div class="hint">${uber ? 'Uber: ' + brl(uber) : 'sem Uber'}</div></div>
+        <div class="split-vp"><div class="sv-l"><div class="lbl">À vista</div><div class="val">${brl(uma)}</div></div><div class="sv-l"><div class="lbl">Parcelado</div><div class="val">${brl(mais)}</div></div><div class="hint">${uber ? 'Uber: ' + brl(uber) : 'sem Uber'}</div></div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin:-12px 0 22px">
         <button class="btn primary" data-act="cobrar">${ico('copy', 'Copiar cobrança')}</button>
