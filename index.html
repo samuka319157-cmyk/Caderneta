@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-09 07:11">
+<meta name="app-versao" content="2026-12-09 09:40">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -620,7 +620,9 @@ const Core = (() => {
   }
   /* ===== Mover entre caixinhas =====
      Cada compra do dono no cartão sai da caixinha da categoria e vai para a caixinha
-     que paga a fatura: "Compra 1 parcela" (à vista) ou a de compras parceladas (valor total). */
+     que paga a fatura: à vista vai para "1 parcela par" (fatura de mês par) ou "1 parcela ímpar"
+     (fatura de mês ímpar); parcelada vai pelo valor total para a de compras parceladas.
+     Wellhub cobrado no cartão sai da "1 parcela mensal" (onde a mensalidade já é guardada). */
   function caixinhaParceladas(cfg) {
     const P = cfg.plan || {};
     const nomes = [...new Set((P.itens || []).map(i => i.cx).concat(P.outros || [], P.invest || []).map(x => typeof x === 'string' ? x : x && (x.cx || x.n)).filter(Boolean))];
@@ -630,10 +632,17 @@ const Core = (() => {
     const P = cfg.plan || {};
     const desde = P.movDesde || '2026-12-01';
     const feito = P.movFeito || {};
-    const umaParcela = (P.ap && P.ap.cxD) || 'Compra 1 parcela';
+    const mensal = (P.ap && P.ap.cxD) || '1 parcela mensal';
+    const cxPar = P.cxPar || '1 parcela par', cxImpar = P.cxImpar || '1 parcela ímpar';
     const parceladas = caixinhaParceladas(cfg);
+    const mesFatura = c => ((c.p && c.p[0] && c.p[0][2]) || c.dt).slice(0, 7);
     const itens = compras.filter(c => c.d === cfg.eu && !c.rec && c.dt >= desde && !feito[c.i])
-      .map(c => ({ i: c.i, c: c.c, dt: c.dt, v: c.v, n: c.n, m: c.m, de: c.cat || null, para: c.n > 1 ? parceladas : umaParcela }))
+      .map(c => {
+        const fat = mesFatura(c);
+        const wellhub = /wellhub|gympass/i.test(c.c || '');
+        const para = c.n > 1 ? parceladas : (Number(fat.slice(5, 7)) % 2 === 0 ? cxPar : cxImpar);
+        return { i: c.i, c: c.c, dt: c.dt, v: c.v, n: c.n, m: c.m, fat, wellhub, de: wellhub ? mensal : (c.cat || null), para };
+      })
       .sort((a, b) => a.dt.localeCompare(b.dt) || a.c.localeCompare(b.c, 'pt-BR'));
     const grupos = new Map();
     for (const t of itens) if (t.de) {
@@ -650,7 +659,9 @@ const Core = (() => {
     }
     return { itens, grupos: [...grupos.values()].sort((a, b) => b.v - a.v), semCaixinha: itens.filter(t => !t.de), desde,
       saidas: [...saidas.values()].sort((a, b) => b.v - a.v),
-      entradas: [...entradas.entries()].map(([n, v]) => ({ n, v })).sort((a, b) => (a.n === umaParcela ? -1 : 1) - (b.n === umaParcela ? -1 : 1)) };
+      wellhub: itens.filter(t => t.wellhub),
+      entradas: [...entradas.entries()].map(([n, v]) => ({ n, v })).sort((a, b) => ordem(a.n) - ordem(b.n)) };
+    function ordem(n) { return n === cxPar ? 0 : n === cxImpar ? 1 : 2; }
   }
 
   /* caixinhas cujo saldo já foi consumido além do ponto de alerta (padrão 85%) */
@@ -740,7 +751,7 @@ const DEFAULT_CFG = () => ({
     { n: 'Inter', t: 'cartao', f: 8, v: 15, x: 0, cor: '#F07A00' },
     { n: 'Dinheiro', t: 'dinheiro', f: 13, v: 15, cor: '#3F8F4E' }],
   plan: { itens: [], dietaLimite: 0, outros: [], invest: [], ajuda: { tDias: 0, tDia: 0, aDias: 0, aDia: 0 }, extra: 0, emp: { fat: 0, gastos: 0 },
-    res: { aporte: 0, meses: 6, contas: [] }, ap: { dia: 20, meses: {}, ate: Core.addMonths(Core.todayISO().slice(0, 7), 12), metodo: 'maior', cxES: 'Saldo em conta', cxD: 'Compra 1 parcela' }, saldoInf: 0 },
+    res: { aporte: 0, meses: 6, contas: [] }, ap: { dia: 20, meses: {}, ate: Core.addMonths(Core.todayISO().slice(0, 7), 12), metodo: 'maior', cxES: 'Saldo em conta', cxD: '1 parcela mensal' }, saldoInf: 0 },
 });
 
 /* ===== Estado ===== */
@@ -908,7 +919,8 @@ function pintarMover() {
   const T = Core.transferencias(S.cfg, S.compras);
   if (!T.itens.length) { el.innerHTML = ''; return; }
   const total = T.grupos.reduce((s, g) => s + g.v, 0);
-  el.innerHTML = `<button class="btn mover-btn" data-act="mover-abrir" title="Transferências pendentes entre caixinhas">${ico('sync')}<span>Mover ${total ? brl(total) : ''} entre caixinhas${T.semCaixinha.length ? ` · ${T.semCaixinha.length} sem caixinha` : ''}</span></button>`;
+  const wh = T.wellhub.reduce((s, t) => s + t.v, 0);
+  el.innerHTML = `<button class="btn mover-btn" data-act="mover-abrir" title="Transferências pendentes entre caixinhas">${ico('sync')}<span>${wh ? `Wellhub no cartão: tire ${brl(wh)} da ${esc(T.wellhub[0].de)}${total - wh > 0.005 ? ` · mover mais ${brl(total - wh)}` : ''}` : `Mover ${total ? brl(total) : ''} entre caixinhas`}${T.semCaixinha.length ? ` · ${T.semCaixinha.length} sem caixinha` : ''}</span></button>`;
 }
 function vMoverLista(T, noDialogo) {
   if (!T.itens.length) return `<p class="muted" style="margin:0">Nada para mover. Toda compra de ${esc(S.cfg.eu)} desde ${dataBR(T.desde)} já foi resolvida.</p>`;
@@ -916,8 +928,9 @@ function vMoverLista(T, noDialogo) {
       <div class="mover-bloco"><div class="mover-tit">Tirar de</div>${T.saidas.map(s => `<div class="mover-item"><div><b>${esc(s.n)}</b>${s.para.length > 1 ? `<div class="small muted">${s.para.map(p => `${brl(p.v)} → ${esc(p.n)}`).join(' · ')}</div>` : `<div class="small muted">→ ${esc(s.para[0].n)}</div>`}</div><div class="mover-v">${brl(s.v)}</div></div>`).join('')}</div>
       <div class="mover-bloco entra"><div class="mover-tit">Colocar em</div>${T.entradas.map(e => `<div class="mover-item"><b>${esc(e.n)}</b><div class="mover-v">${brl(e.v)}</div></div>`).join('')}</div>
     </div>` : '';
+  const aviso = T.wellhub.length ? `<p class="notice" style="margin:0 0 10px"><b>Wellhub cobrado no cartão.</b> Desta vez não teve Pix: tire ${brl(T.wellhub.reduce((s, t) => s + t.v, 0))} da “${esc(T.wellhub[0].de)}” e coloque na “${esc(T.wellhub[0].para)}”, que paga essa fatura.</p>` : '';
   const detalhe = T.itens.map(t => `<tr${t.de ? '' : ' class="dim"'}>
-      <td class="wrap"><b style="color:var(--ink)">${esc(t.c)}</b><div class="small muted">${dataBR(t.dt)} · ${esc(t.m)}${t.n > 1 ? ` · ${t.n}x` : ''}</div>
+      <td class="wrap"><b style="color:var(--ink)">${esc(t.c)}</b><div class="small muted">${dataBR(t.dt)} · ${esc(t.m)}${t.n > 1 ? ` · ${t.n}x` : ` · fatura ${mesCurto(t.fat)}`}</div>
         <div class="small">${t.de ? `${esc(t.de)} → ${esc(t.para)}` : '<span class="owed">sem caixinha</span>'}</div>
         ${t.de ? '' : `<div class="row-actions" style="margin-top:6px;justify-content:flex-start"><button class="btn small" data-act="mover-cat" data-id="${t.i}">Escolher caixinha</button><button class="btn link small" data-act="mover-feito" data-id="${t.i}" title="Essa compra não precisa sair de caixinha nenhuma">Não mover</button></div>`}</td>
       <td class="n">${brl(t.v)}</td>
@@ -925,7 +938,7 @@ function vMoverLista(T, noDialogo) {
         ? `<button class="btn small" data-act="mover-feito" data-id="${t.i}" title="Já movi" aria-label="${esc(t.c)}: já movi">${ico('check')}</button>`
         : ''}</td></tr>`).join('');
   const nOk = T.itens.filter(t => t.de).length;
-  return `${resumo ? `<div class="mover-resumo">${resumo}</div>` : ''}
+  return `${aviso}${resumo ? `<div class="mover-resumo">${resumo}</div>` : ''}
     ${T.semCaixinha.length ? `<p class="notice" style="margin:10px 0">${T.semCaixinha.length} compra(s) de ${esc(S.cfg.eu)} sem caixinha: escolha de qual caixinha sai, ou marque “Não mover” se ela já é paga direto pela caixinha de compras.</p>` : ''}
     <details ${noDialogo ? 'open' : ''} class="mover-det"><summary class="small">Compra por compra (${T.itens.length})</summary>
     <div class="tbl-wrap" style="margin-top:6px"><table class="contas-hoje"><tbody>${detalhe}</tbody></table></div></details>
@@ -937,7 +950,7 @@ function dlgMover() {
   const d = $('#dlg'); d.className = 'wide';
   d.innerHTML = `<form method="dialog"><div class="dlg-head"><h2>Mover entre caixinhas</h2><button class="icon-btn" value="x" aria-label="Fechar">✕</button></div>
     <div class="dlg-body"><div class="full" id="mover-corpo">${vMoverLista(T, true)}</div>
-    <p class="full small muted" style="margin:0">À vista sai para “${esc((S.cfg.plan.ap || {}).cxD || 'Compra 1 parcela')}”; parcelada sai pelo valor total para “${esc(T.grupos.find(g => /parcelad/i.test(g.para))?.para || 'Compras parceladas')}”. Depois de mover, mande o print das caixinhas para atualizar os saldos.</p></div>
+    <p class="full small muted" style="margin:0">À vista vai para “${esc(S.cfg.plan.cxPar || '1 parcela par')}” quando a fatura é de mês par e para “${esc(S.cfg.plan.cxImpar || '1 parcela ímpar')}” quando é de mês ímpar; parcelada sai pelo valor total para “${esc(T.grupos.find(g => /parcelad/i.test(g.para))?.para || 'Compras parceladas')}”. Depois de mover, mande o print das caixinhas para atualizar os saldos.</p></div>
     <div class="dlg-foot"><div class="spacer"></div><button class="btn" value="x">Fechar</button></div></form>`;
   if (!d.open) d.showModal();
 }
@@ -1177,6 +1190,21 @@ function migrarPrimeParcela() {
   P.migPrime2 = 1;
   const it = P.itens.find(i => /amazon|prime/i.test(i.n) && !i.emp);
   if (it) { it.cx = P.ap.cxD; it.dia = null; }
+  return true;
+}
+
+/* caixinha "Compra 1 parcela" virou "1 parcela mensal"; à vista passa a ir para "1 parcela par"/"1 parcela ímpar" (uma vez só) */
+function migrarMensal() {
+  const P = S.cfg.plan; if (!P || P.migMensal) return false;
+  P.migMensal = 1;
+  const velho = P.ap && P.ap.cxD;
+  const novo = '1 parcela mensal';
+  if (velho && velho !== novo) {
+    P.ap.cxD = novo;
+    for (const i of P.itens || []) if (i.cx === velho) i.cx = novo;
+    if (P.cxSaldo && P.cxSaldo[velho]) { P.cxSaldo[novo] = P.cxSaldo[velho]; delete P.cxSaldo[velho]; }
+  }
+  P.cxPar ??= '1 parcela par'; P.cxImpar ??= '1 parcela ímpar';
   return true;
 }
 
@@ -1660,7 +1688,7 @@ function parseLote(txt, modo) {
   if (!s) return { erro: 'Cole o bloco que o Claude gerou.' };
   let j; try { j = JSON.parse(s); } catch (e) { return { erro: 'Não consegui ler o texto. Ele precisa ser o bloco em JSON gerado pelo Claude.' }; }
   if (Array.isArray(j)) j = modo === 'pags' ? { pags: j } : { compras: j };
-  else if (j && !j.compras && !j.lancamentos && !j.pags && !j.pagamentos && (j.v ?? j.valor) != null) j = modo === 'pags' ? { pags: [j] } : { compras: [j] };
+  else if (j && !j.compras && !j.lancamentos && !j.pags && !j.pagamentos && !j.categorias && (j.v ?? j.valor) != null) j = modo === 'pags' ? { pags: [j] } : { compras: [j] };
   if (!j || typeof j !== 'object') return { erro: 'Formato não reconhecido.' };
   const nomes = devsTodos(), meios = S.cfg.meios.map(m => m.n);
   const padraoMeio = acharNome(meios, 'Inter') || (S.cfg.meios.find(m => m.t === 'cartao') || S.cfg.meios[0] || {}).n;
@@ -1705,13 +1733,26 @@ function parseLote(txt, modo) {
     if (!isFinite(v) || !v) erros.push('valor inválido');
     pags.push({ dev, dt, v, f, meio, erros });
   }
+  // categorias de compras já lançadas (pelo id da compra)
+  const catsL = [];
+  for (const o of (j.categorias || [])) {
+    const id = String(o.i ?? o.id ?? '');
+    const c = S.compras.find(x => x.i === id);
+    const catBruta = o.cat ?? o.categoria ?? o.caixinha;
+    const cat = catBruta ? acharNome(catsTodas(c ? c.dt.slice(0, 7) : S.mes), catBruta) || '' : '';
+    const erros = [];
+    if (!c) erros.push('compra não encontrada');
+    else if (c.d !== S.cfg.eu) erros.push(`compra não é de ${S.cfg.eu}`);
+    if (!cat) erros.push(`categoria “${catBruta ?? ''}” não existe`);
+    catsL.push({ c, id, cat, erros, igual: c && c.cat === cat });
+  }
   // saldos das caixinhas (print do banco)
   const cxs = [];
   const brutoCx = j.caixinhas || j.saldos;
   if (brutoCx) {
     const dtCx = dataDoTexto(j.dt ?? j.data);
     const cats = Core.categorias(S.cfg, Core.todayISO().slice(0, 7)).map(c => c.n);
-    const P = S.cfg.plan, fora = [P.ap.cxES, P.ap.cxD, ...P.itens.map(i => i.cx)].filter(Boolean).filter(n => !cats.includes(n));
+    const P = S.cfg.plan, fora = [P.ap.cxES, P.ap.cxD, P.cxPar || '1 parcela par', P.cxImpar || '1 parcela ímpar', ...P.itens.map(i => i.cx)].filter(Boolean).filter(n => !cats.includes(n));
     const lista = Array.isArray(brutoCx) ? brutoCx : Object.entries(brutoCx).map(([n, v]) => ({ n, v }));
     for (const o of lista) {
       const nome = o.n ?? o.nome ?? o.caixinha;
@@ -1726,8 +1767,8 @@ function parseLote(txt, modo) {
       cxs.push({ nome, n, v, em: dtCx, erros, ignorada, antes });
     }
   }
-  if (!compras.length && !pags.length && !cxs.length) return { erro: 'O bloco não trouxe nenhuma compra, pagamento nem caixinha.' };
-  return { compras, pags, cxs };
+  if (!compras.length && !pags.length && !cxs.length && !catsL.length) return { erro: 'O bloco não trouxe nenhuma compra, pagamento, caixinha nem categoria.' };
+  return { compras, pags, cxs, cats: catsL };
 }
 function dlgColar(modo) {
   const soPags = modo === 'pags', soCx = modo === 'cx';
@@ -1770,11 +1811,13 @@ function dlgColar(modo) {
     const nRep = lote.pags.filter(p => p.repetido).length;
     const bonsCx = lote.cxs.filter(c => !c.erros.length && !c.ignorada);
     const linhasCx = lote.cxs.map(c => `<tr class="${c.erros.length || c.ignorada ? 'dim' : ''}"><td class="wrap">Caixinha</td><td><b>${esc(c.n || c.nome || '—')}</b></td><td>${c.antes ? `antes ${brl(c.antes.v)}` : '—'}</td><td>${c.em ? dataBR(c.em) : '—'}</td><td class="n">${isFinite(c.v) ? brl(c.v) : '—'}</td><td class="n"></td><td class="small">${c.erros.length ? `<span class="owed">${esc(c.erros.join('; '))}</span>` : c.ignorada ? 'não é categoria, fica de fora' : 'novo saldo'}</td></tr>`).join('');
-    const nProb = lote.compras.length - bons.length + lote.pags.length - bonsP.length - nRep + lote.cxs.filter(c => c.erros.length).length;
-    const partes = [bons.length ? `${bons.length} compra(s)` : '', bonsP.length ? `${bonsP.length} pagamento(s)` : '', bonsCx.length ? `${bonsCx.length} saldo(s) de caixinha` : ''].filter(Boolean).join(' e ') || 'Nada';
-    el.innerHTML = `<div class="tbl-wrap" style="max-height:240px;overflow:auto"><table><thead>${!lote.compras.length && !lote.pags.length ? '<tr><th></th><th>Caixinha</th><th>Saldo atual</th><th>Data do print</th><th class="n">Novo saldo</th><th></th><th>Situação</th></tr>' : `<tr><th>Descrição</th><th>Devedor</th><th>Meio</th><th>Data</th><th class="n">Valor</th><th class="n">${lote.compras.length ? 'Parc.' : 'Fatura'}</th><th>Situação</th></tr>`}</thead><tbody>${linhas}${linhasP}${linhasCx}</tbody></table></div>
+    const bonsCat = lote.cats.filter(c => !c.erros.length);
+    const linhasCat = lote.cats.map(x => `<tr class="${x.erros.length || x.igual ? 'dim' : ''}"><td class="wrap">${x.c ? esc(x.c.c) : esc(x.id)}</td><td>${x.c ? esc(x.c.d) : '—'}</td><td>${x.c ? esc(x.c.m) : '—'}</td><td>${x.c ? dataBR(x.c.dt) : '—'}</td><td class="n">${x.c ? brl(x.c.v) : '—'}</td><td class="n">${x.c ? x.c.n + 'x' : ''}</td><td class="small">${x.erros.length ? `<span class="owed">${esc(x.erros.join('; '))}</span>` : x.igual ? 'já está nessa categoria' : `${x.c.cat ? esc(x.c.cat) + ' → ' : ''}<span class="chip cat">${esc(x.cat)}</span>`}</td></tr>`).join('');
+    const nProb = lote.compras.length - bons.length + lote.pags.length - bonsP.length - nRep + lote.cxs.filter(c => c.erros.length).length + lote.cats.length - bonsCat.length;
+    const partes = [bons.length ? `${bons.length} compra(s)` : '', bonsP.length ? `${bonsP.length} pagamento(s)` : '', bonsCx.length ? `${bonsCx.length} saldo(s) de caixinha` : '', bonsCat.length ? `${bonsCat.length} categoria(s)` : ''].filter(Boolean).join(' e ') || 'Nada';
+    el.innerHTML = `<div class="tbl-wrap" style="max-height:240px;overflow:auto"><table><thead>${!lote.compras.length && !lote.pags.length ? '<tr><th></th><th>Caixinha</th><th>Saldo atual</th><th>Data do print</th><th class="n">Novo saldo</th><th></th><th>Situação</th></tr>' : `<tr><th>Descrição</th><th>Devedor</th><th>Meio</th><th>Data</th><th class="n">Valor</th><th class="n">${lote.compras.length ? 'Parc.' : 'Fatura'}</th><th>Situação</th></tr>`}</thead><tbody>${linhas}${linhasP}${linhasCx}${linhasCat}</tbody></table></div>
       <p class="small muted" style="margin:8px 0 0">${partes} pronto(s) para lançar${nRep ? ` · ${nRep} já lançado(s), fica(m) de fora` : ''}${nProb ? ` · ${nProb} com problema ${nProb > 1 ? 'serão ignorados' : 'será ignorado'}` : ''}.</p>`;
-    ok.disabled = !bons.length && !bonsP.length && !bonsCx.length;
+    ok.disabled = !bons.length && !bonsP.length && !bonsCx.length && !bonsCat.length;
   };
   f.addEventListener('input', prev);
   $('#lote-colar').onclick = async () => {
@@ -1802,8 +1845,10 @@ function dlgColar(modo) {
     let nx = 0;
     for (const c of lote.cxs.filter(x => !x.erros.length && !x.ignorada)) { (S.cfg.plan.cxSaldo ??= {})[c.n] = { v: c.v, em: c.em }; nx++; }
     for (const p of lote.pags.filter(x => !x.erros.length && !x.repetido)) { S.pags.push({ i: uid('p'), d: p.dev, m: p.meio, dt: p.dt, v: p.v, f: p.f }); np++; }
+    let nk = 0;
+    for (const x of lote.cats.filter(x => !x.erros.length && !x.igual)) { x.c.cat = x.cat; nk++; }
     reindex(); Store.mark(); render();
-    toast([nc ? `${nc} compra(s)` : '', np ? `${np} pagamento(s)` : '', nx ? `${nx} caixinha(s)` : ''].filter(Boolean).join(' e ') + ' atualizados');
+    toast([nc ? `${nc} compra(s)` : '', np ? `${np} pagamento(s)` : '', nx ? `${nx} caixinha(s)` : '', nk ? `${nk} categoria(s)` : ''].filter(Boolean).join(' e ') + ' atualizados');
     talvezMover(antesMover);
   });
   d.showModal(); setTimeout(() => $('#lote').focus(), 30);
@@ -3645,7 +3690,7 @@ function avisoDuplicados(fora) {
 
 async function posCarga() {
   if (!S.ready) return;
-  if (migrarPrime() | migrarChef() | migrarDizimo() | migrarPrimeParcela()) { Store.mark('cfg'); render(); }
+  if (migrarPrime() | migrarChef() | migrarDizimo() | migrarPrimeParcela() | migrarMensal()) { Store.mark('cfg'); render(); }
   const sem = Recorr.semear();
   const r = Recorr.sincronizar();
   if (sem + r.mudou) { reindex(); render(); Store.mark(); }
@@ -4625,6 +4670,7 @@ function iniciar() {
   if (migrarChef()) Store.dirty.add('tudo');
   if (migrarDizimo()) Store.dirty.add('tudo');
   if (migrarPrimeParcela()) Store.dirty.add('tudo');
+  if (migrarMensal()) Store.dirty.add('tudo');
   const vistos = new Set();
   for (const it of S.cfg.plan.itens) { if (!it.id || vistos.has(it.id)) { it.id = uid('i'); Store.dirty.add('tudo'); } vistos.add(it.id); }
   shell(); render();
