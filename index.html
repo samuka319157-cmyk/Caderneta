@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-15 14:33">
+<meta name="app-versao" content="2026-12-21 08:29">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -542,7 +542,12 @@ const Core = (() => {
     // imprevistos = gastos da empresa − demais itens da empresa
     const empOutros = itens.filter(i => i.emp && i.fx !== 'imprevistos').reduce((s, i) => s + i.valor * i.fator, 0);
     for (const i of itens) if (i.fx === 'imprevistos') i.valor = P.emp.gastos - empOutros;
-    for (const i of itens) { i.calc = i.valor * i.fator; i.mensal = i.mn != null ? i.mn : i.calc; }
+    for (const i of itens) {
+      i.calc = i.valor * i.fator; i.mensal = i.mn != null ? i.mn : i.calc;
+      // fases: valor mensal diferente até um mês (ex.: juntar uma anuidade em 6 meses e depois dividir por 12)
+      const f = (i.fases || []).filter(x => mes <= x.ate).sort((a, b) => a.ate.localeCompare(b.ate))[0];
+      if (f && i.mn == null) { i.mensal = f.v; i.fase = f; }
+    }
     const pessoais = itens.filter(i => !i.emp);
     const custoVida = pessoais.reduce((s, i) => s + i.mensal, 0);
     const empresa = itens.filter(i => i.emp);
@@ -632,7 +637,7 @@ const Core = (() => {
   /* ===== Caixinhas como categorias dos gastos do próprio dono ===== */
   function categorias(cfg, mes) {
     const P = cfg.plan; if (!P) return [];
-    const fora = n => n === P.ap.cxES || n === P.ap.cxD || /parcela/i.test(n) || n === 'Sem caixinha';
+    const fora = n => n === P.ap.cxES || n === P.ap.cxD || /parcela/i.test(n) || /recebid/i.test(n) || n === 'Sem caixinha';
     return planejamento(cfg, mes).caixinhas.filter(c => !fora(c.n)).map(c => ({ n: c.n, limite: c.v, tipo: c.tipo }));
   }
   /* saldo atual de cada caixinha (vindo do print) menos as compras do dono feitas depois dele */
@@ -1235,6 +1240,23 @@ function migrarPrimeParcela() {
 }
 
 /* caixinha "Compra 1 parcela" virou "1 parcela mensal"; à vista passa a ir para "1 parcela par"/"1 parcela ímpar" (uma vez só) */
+/* dez/2026: "Contas da casa" vira "Anuidades" (com o Claude Pro anual) e a personal chef
+   passa a ser guardada na caixinha de recebidos dos devedores (uma vez só) */
+function migrarAnuidades() {
+  const P = S.cfg.plan; if (!P || P.migAnuid) return false;
+  P.migAnuid = 1;
+  const velho = 'Contas da casa', novo = 'Anuidades';
+  for (const i of P.itens || []) if (i.cx === velho) i.cx = novo;
+  if (P.cxSaldo && P.cxSaldo[velho]) { P.cxSaldo[novo] = P.cxSaldo[velho]; delete P.cxSaldo[velho]; }
+  for (const c of S.compras) if (c.cat === velho) c.cat = novo;
+  if (!P.itens.some(i => /claude/i.test(i.n)))
+    P.itens.push({ id: uid('i'), n: 'Claude Pro (anual)', b: 1100, r: 5, q: ['c', 12], mn: null, dia: null, cx: novo, emp: false, lk: null, fx: null,
+      fases: [{ ate: '2026-12', v: 0 }, { ate: '2027-06', v: 192.5 }] });
+  const chef = P.itens.find(i => /personal chef/i.test(i.n));
+  if (chef) chef.cx = 'Recebidos devedores';
+  return true;
+}
+
 function migrarMensal() {
   const P = S.cfg.plan; if (!P || P.migMensal) return false;
   P.migMensal = 1;
@@ -1373,7 +1395,7 @@ function vPlanejamento() {
       <td style="width:70px">${it.fx || it.lk ? '' : inp(`plan.itens.${i}.r`, 'num', 'placeholder="0"')}</td>
       <td class="n">${brl(it.valor)}</td>
       <td style="width:200px"><div style="display:flex;gap:2px">${it.fx === 'imprevistos' ? '' : freqSel(i) + inp(`plan.itens.${i}.q.1`, 'num', 'style="width:52px;min-width:52px"')}</div></td>
-      <td class="n" style="width:130px">${manual ? `<div style="display:flex;align-items:center;gap:2px">${inp(`plan.itens.${i}.mn`, 'numnull')}<button class="btn link" data-act="plan-auto" data-i="${i}" title="Voltar ao cálculo (${brl(it.calc)})">↺</button></div><span class="chip warn">ajustado à mão</span>` : `<b>${brl(it.mensal)}</b> <button class="btn link small" data-act="plan-manual" data-i="${i}" title="Definir valor mensal à mão">${ico('edit')}</button>`}</td>
+      <td class="n" style="width:130px">${manual ? `<div style="display:flex;align-items:center;gap:2px">${inp(`plan.itens.${i}.mn`, 'numnull')}<button class="btn link" data-act="plan-auto" data-i="${i}" title="Voltar ao cálculo (${brl(it.calc)})">↺</button></div><span class="chip warn">ajustado à mão</span>` : `<b>${brl(it.mensal)}</b> <button class="btn link small" data-act="plan-manual" data-i="${i}" title="Definir valor mensal à mão">${ico('edit')}</button>${it.fases && it.fases.length ? `<div class="small muted">${it.fases.slice().sort((a, b) => a.ate.localeCompare(b.ate)).map(f => `até ${mesCurto(f.ate)}: ${brl(f.v)}`).join(' · ')} · depois ${brl(it.calc)}</div>` : ''}`}</td>
       ${it.emp ? '' : `<td style="width:60px">${inp(`plan.itens.${i}.dia`, 'intnull', 'placeholder="—"')}</td><td>${inp(`plan.itens.${i}.cx`, 'text', 'list="cx-list" style="min-width:130px"')}</td>`}
       <td><div class="row-actions">${it.emp && it.fx ? '' : `<button class="btn link danger" data-act="plan-del" data-i="${i}" aria-label="Excluir">${ico('trash')}</button>`}</div></td></tr>`;
   };
@@ -3838,7 +3860,7 @@ function avisoDuplicados(fora) {
 
 async function posCarga() {
   if (!S.ready) return;
-  if (migrarPrime() | migrarChef() | migrarDizimo() | migrarPrimeParcela() | migrarMensal()) { Store.mark('cfg'); render(); }
+  if (migrarPrime() | migrarChef() | migrarDizimo() | migrarPrimeParcela() | migrarMensal() | migrarAnuidades()) { Store.mark('cfg'); render(); }
   const sem = Recorr.semear();
   const r = Recorr.sincronizar();
   if (sem + r.mudou) { reindex(); render(); Store.mark(); }
@@ -4819,6 +4841,7 @@ function iniciar() {
   if (migrarDizimo()) Store.dirty.add('tudo');
   if (migrarPrimeParcela()) Store.dirty.add('tudo');
   if (migrarMensal()) Store.dirty.add('tudo');
+  if (migrarAnuidades()) Store.dirty.add('tudo');
   const vistos = new Set();
   for (const it of S.cfg.plan.itens) { if (!it.id || vistos.has(it.id)) { it.id = uid('i'); Store.dirty.add('tudo'); } vistos.add(it.id); }
   shell(); render();
