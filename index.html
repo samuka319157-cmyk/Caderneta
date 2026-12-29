@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-22 08:08">
+<meta name="app-versao" content="2026-12-29 10:10">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -602,7 +602,8 @@ const Core = (() => {
     contasPend.sort((a, b) => (a.dia || 99) - (b.dia || 99));
     const necessario = aGuardar + saldoMin;
 
-    return { itens, pessoais, empresa, custoVida, ajuda, salario, receita, gastos, sobra: receita - gastos,
+    // a ajuda de custo vem no vale da empresa (não cai na conta): fica fora da sobra
+    return { itens, pessoais, empresa, custoVida, ajuda, salario, receita, gastos, sobra: receita - ajuda - gastos,
       invest, outros, apSel, ap, caixinhas, totalCx,
       reserva: { alvo, acumulado, falta, mesesFaltam },
       saldoMin, saldoCx, aGuardar, totalCxHoje, jaSaiu: totalCxHoje - necessario, contasPend, saiuAntes, mesHoje,
@@ -1419,7 +1420,7 @@ function vPlanejamento() {
   const r = R.reserva;
   return `
   <div class="ledger-head">
-    <div class="big"><div class="lbl">Sobra prevista em ${mesNome(S.mes)}</div><div class="val" style="color:${R.sobra >= 0 ? 'var(--paid)' : 'var(--stamp)'}">${brl(R.sobra)}</div><div class="hint">receita − gastos</div></div>
+    <div class="big"><div class="lbl">Sobra prevista em ${mesNome(S.mes)}</div><div class="val" style="color:${R.sobra >= 0 ? 'var(--paid)' : 'var(--stamp)'}">${brl(R.sobra)}</div><div class="hint">receita − ajuda de custo (vale) − gastos</div></div>
     <div><div class="lbl">Receita</div><div class="val">${brl(R.receita)}</div><div class="hint">salário + ajuda + extra</div></div>
     <div><div class="lbl">Gastos</div><div class="val">${brl(R.gastos)}</div><div class="hint">custo de vida + AP + outros</div></div>
     <div><div class="lbl">Necessário na conta hoje</div><div class="val">${brl(R.saldoMin)}</div><div class="hint">contas que ainda vão sair</div></div>
@@ -1437,6 +1438,8 @@ function vPlanejamento() {
       <dt>Outros gastos</dt><dd>${brl(R.outros)}</dd>
       <dt>Entrada do AP (${mesCurto(S.mes)})</dt><dd>${brl(R.apSel.total)}</dd>
       <dt class="tot">Gastos</dt><dd class="tot">${brl(R.gastos)}</dd>
+      <dt>Ajuda de custo<small>vem no vale da empresa, não cai na conta</small></dt><dd>− ${brl(R.ajuda)}</dd>
+      <dt class="tot">Sobra prevista</dt><dd class="tot ${R.sobra < 0 ? 'owed' : ''}">${brl(R.sobra)}</dd>
     </dl></div></section>
     <section class="sec"><div class="sec-head"><h2>Caixinhas do mês</h2><p>Quanto separar para cada destino</p></div><div class="card"><dl class="kv">
       ${R.caixinhas.filter(c => c.v || c.tipo !== 'custo').map(c => `<dt>${esc(c.n)}${c.n === P.ap.cxES ? '<small>inclui entrada e seguro do AP</small>' : c.n === P.ap.cxD ? '<small>inclui parcela do documento</small>' : ''}</dt><dd>${brl(c.v)}</dd>`).join('')}
