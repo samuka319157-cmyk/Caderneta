@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="Caderneta">
-<meta name="app-versao" content="2026-12-21 08:29">
+<meta name="app-versao" content="2026-12-22 08:08">
 <title>Caderneta — cartões e empréstimos</title>
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
@@ -1254,6 +1254,16 @@ function migrarAnuidades() {
       fases: [{ ate: '2026-12', v: 0 }, { ate: '2027-06', v: 192.5 }] });
   const chef = P.itens.find(i => /personal chef/i.test(i.n));
   if (chef) chef.cx = 'Recebidos devedores';
+  return true;
+}
+
+/* 22/12/2026: a anuidade do Claude de 2027 já foi guardada inteira; nada até junho e,
+   a partir de julho, 1/12 do valor para a de 2028 (uma vez só) */
+function migrarAnuidades2() {
+  const P = S.cfg.plan; if (!P || P.migAnuid2) return false;
+  P.migAnuid2 = 1;
+  const it = (P.itens || []).find(i => /claude/i.test(i.n));
+  if (it) it.fases = [{ ate: '2027-06', v: 0 }];
   return true;
 }
 
@@ -3860,7 +3870,7 @@ function avisoDuplicados(fora) {
 
 async function posCarga() {
   if (!S.ready) return;
-  if (migrarPrime() | migrarChef() | migrarDizimo() | migrarPrimeParcela() | migrarMensal() | migrarAnuidades()) { Store.mark('cfg'); render(); }
+  if (migrarPrime() | migrarChef() | migrarDizimo() | migrarPrimeParcela() | migrarMensal() | migrarAnuidades() | migrarAnuidades2()) { Store.mark('cfg'); render(); }
   const sem = Recorr.semear();
   const r = Recorr.sincronizar();
   if (sem + r.mudou) { reindex(); render(); Store.mark(); }
@@ -4842,6 +4852,7 @@ function iniciar() {
   if (migrarPrimeParcela()) Store.dirty.add('tudo');
   if (migrarMensal()) Store.dirty.add('tudo');
   if (migrarAnuidades()) Store.dirty.add('tudo');
+  if (migrarAnuidades2()) Store.dirty.add('tudo');
   const vistos = new Set();
   for (const it of S.cfg.plan.itens) { if (!it.id || vistos.has(it.id)) { it.id = uid('i'); Store.dirty.add('tudo'); } vistos.add(it.id); }
   shell(); render();
